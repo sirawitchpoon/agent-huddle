@@ -21,7 +21,7 @@ struct AgentsPoller: Sendable {
 /// Everything the program prints, or nil when it fails, is not done in time or prints more than `limit` bytes. It is
 /// killed at once when the task that waits for it is cancelled, so nothing is left running after the app has quit.
 func run(
-  _ tool: URL, _ arguments: [String], _ environment: [String: String], timeout: Double, limit: Int = .max
+  _ tool: URL, _ arguments: [String], _ environment: [String: String], input: Data? = nil, timeout: Double, limit: Int = .max
 ) async -> Data? {
   let child = Child()
   return await withTaskCancellationHandler {
@@ -32,7 +32,15 @@ func run(
         process.executableURL = tool
         process.arguments = arguments
         process.environment = environment
-        process.standardInput = FileHandle.nullDevice
+        if let input {
+          // Written before the program starts, so it has to fit into the pipe, and that holds 64 KB.
+          let pipe = Pipe()
+          try? pipe.fileHandleForWriting.write(contentsOf: input)
+          try? pipe.fileHandleForWriting.close()
+          process.standardInput = pipe
+        } else {
+          process.standardInput = FileHandle.nullDevice
+        }
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         guard child.start(process) else { return continuation.resume(returning: nil) }

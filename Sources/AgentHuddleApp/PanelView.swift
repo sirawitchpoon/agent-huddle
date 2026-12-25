@@ -138,7 +138,8 @@ private struct SessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .buttonStyle(PressStyle())
-      if session.state.needsOwner {
+      // One in a terminal of another computer can be neither answered nor opened from here.
+      if session.state.needsOwner, !requests.isEmpty || session.canOpen {
         Button(requests.isEmpty ? "เปิด" : "ตอบ") {
           if requests.isEmpty { store.open(session) } else { store.route = .session(session.id) }
         }

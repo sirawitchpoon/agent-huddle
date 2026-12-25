@@ -394,6 +394,21 @@ struct ClickTests {
     }
   }
 
+  /// It waits in a terminal of another computer. A button that can do nothing is worse than none.
+  @Test(arguments: [false, true]) func onlyAWaitingSessionThatOpensHasAButtonForIt(opens: Bool) async throws {
+    let screen = Screen(requests: [])
+    await screen.settle(0.3)
+    var next = screen.store.snapshot
+    next.sessions = [Session(
+      id: SessionID(raw: "r1"), kind: .terminal, title: "Shop", cwd: "/", projectRoot: "/", state: .waiting("permission prompt"),
+      avatar: .initials("SH"), open: opens ? .deepLink(URL(string: "about:blank")!) : .none, host: "studio")]
+    screen.store.apply(next)
+    await screen.settle(0.3)
+    if opens { _ = try screen.centre(of: "เปิด") } else {
+      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "เปิด") }
+    }
+  }
+
   @Test func manyIdleSessionsDoNotPushTheWaitingOneOut() async throws {
     let screen = Screen(requests: [.bash("one", "ls")], mode: .strip)
     await screen.settle(0.3)

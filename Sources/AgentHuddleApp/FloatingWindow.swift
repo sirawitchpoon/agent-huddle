@@ -46,13 +46,16 @@ final class WindowController: NSObject, NSWindowDelegate {
   /// Where the menu bar icon is on screen, or nil when the menu bar has no room for it.
   private let iconFrame: () -> CGRect?
   private let displays: @MainActor () -> [Display]
+  private let isDragging: () -> Bool
   private var returning: Task<Void, Never>?
 
   init(
-    store: HuddleStore, displays: @escaping @MainActor () -> [Display] = Display.connected, iconFrame: @escaping () -> CGRect?
+    store: HuddleStore, displays: @escaping @MainActor () -> [Display] = Display.connected,
+    isDragging: @escaping () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }, iconFrame: @escaping () -> CGRect?
   ) {
     self.store = store
     self.displays = displays
+    self.isDragging = isDragging
     self.iconFrame = iconFrame
     super.init()
     window.delegate = self
@@ -111,11 +114,14 @@ final class WindowController: NSObject, NSWindowDelegate {
   func windowDidMove(_ notification: Notification) {
     guard !placing else { return }
     noteTop()
-    guard store.mode != .hidden else { return }
+    // When a display comes or goes, macOS moves the window itself. That is not where the owner put it.
+    guard store.mode != .hidden, displays().map(\.frame) == store.displays.map(\.frame) else { return }
     let top = window.frame.maxY - Glass.bleed
     let anchor = CGPoint(x: store.mode == .strip ? window.frame.midX : window.frame.maxX - Glass.bleed, y: top)
     if let locked = lockedDisplay {
-      if locked.frame.contains(anchor) { save(anchor, on: locked) } else { bringBack() }
+      if locked.frame.contains(anchor) { save(anchor, on: locked) }
+      // Also when only a part of it hangs over. A window that is in place stays where it is.
+      bringBack()
     } else {
       save(anchor, on: nil)
     }
@@ -125,12 +131,14 @@ final class WindowController: NSObject, NSWindowDelegate {
   /// when the display does.
   private var lockedDisplay: Display? { store.displays.first { $0.id == store.displayLock?.id } }
 
-  /// Dragged off the display it is tied to. It goes back when the button is let go, not from under the pointer.
+  /// Moved while it is tied to a display. It goes back when the button is let go, not from under the pointer.
   private func bringBack() {
     returning?.cancel()
     returning = Task { [weak self] in
-      repeat { try? await Task.sleep(for: .milliseconds(50)) } while !Task.isCancelled && NSEvent.pressedMouseButtons & 1 != 0
-      if !Task.isCancelled { self?.place() }
+      repeat { try? await Task.sleep(for: .milliseconds(50)) } while !Task.isCancelled && self?.isDragging() == true
+      if Task.isCancelled { return }
+      self?.returning = nil
+      self?.place()
     }
   }
 
@@ -168,6 +176,8 @@ final class WindowController: NSObject, NSWindowDelegate {
     guard let area = display?.area else { return }
     if store.roomHeight != area.height - 20 { store.roomHeight = area.height - 20 }
     if store.roomWidth != area.width { store.roomWidth = area.width }
+    // News from a session must not pull the window away in the middle of a drag.
+    if returning != nil, isDragging() { return }
     let slack = store.mode == .strip ? StripView.slack(window: size.width, cardOpen: store.stripCardOpen) : (side: 0, bottom: 0)
     let frame = Self.frame(size: size, in: area, mode: store.mode, saved: saved, icon: icon, slack: slack)
     placing = true

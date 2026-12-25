@@ -127,7 +127,14 @@ public actor Broker: HuddleBroker {
   public func list() async -> [Session] {
     for name in avatars.config.hosts { others[name] = Other(poller: HostPoller(host: name, ssh: paths.ssh), task: nil) }
     await withTaskGroup { group in
-      for (name, other) in others { group.addTask { _ = await self.look(at: name, with: other.poller) } }
+      for (name, other) in others {
+        group.addTask {
+          // The first look finds the sessions, the second one reads what they do.
+          if await self.look(at: name, with: other.poller), await other.poller.isBehind {
+            _ = await self.look(at: name, with: other.poller)
+          }
+        }
+      }
     }
     await poll()
     await readTranscripts()
@@ -153,7 +160,7 @@ public actor Broker: HuddleBroker {
     let states = await tailer.read(ids)
     var hosts: [(name: String, sessions: Int?)] = []
     for name in avatars.config.hosts {
-      hosts.append((name, await HostPoller(host: name, ssh: paths.ssh).list()?.count))
+      hosts.append((name, await HostPoller(host: name, ssh: paths.ssh).look()?.agents.count))
     }
     return Diagnosis(
       sessions: listed?.count, desktopFiles: await desktopIndex.fileCount(),
@@ -319,6 +326,8 @@ public actor Broker: HuddleBroker {
     }
     readUsage()
     readHostNames()
+    // The list can also change with any other save, when the owner has edited the file by hand.
+    if Set(others.keys) != Set(avatars.config.hosts) { watchHosts() }
     library.refresh()
     await readTranscripts()
     for (id, entry) in entries {
@@ -380,8 +389,17 @@ public actor Broker: HuddleBroker {
   /// Every computer has a task of its own, so one that sleeps or hangs holds up nothing else.
   private func watch(_ name: String, with poller: HostPoller) async {
     var failures = 0
+    var isFirst = true
     while !Task.isCancelled {
       failures = await look(at: name, with: poller) ? 0 : failures + 1
+      if failures == 0, isFirst {
+        isFirst = false
+        // The first look finds the sessions, the second one reads what they do. Nobody should wait 10 s for that.
+        if await poller.isBehind {
+          try? await Task.sleep(for: .seconds(min(1, options.busyPoll)))
+          continue
+        }
+      }
       let busy = others[name]?.agents.contains(where: \.isActive) ?? false
       let pause = switch failures {
       case 0: busy ? options.busyPoll : options.idlePoll
@@ -403,15 +421,16 @@ public actor Broker: HuddleBroker {
       publish()
       return true
     }
-    guard let agents = await poller.list() else {
+    guard let found = await poller.look() else {
       _ = update { if case .unreachable = $0.contact {} else { $0.contact = .unreachable(since: Date()) } }
       return false
     }
-    let files = await otherDesktopIndex.find(Set(agents.map(\.id)))
-    guard update({ ($0.contact, $0.heardAt, $0.agents, $0.desktop) = (.ok, Date(), agents, files) }) else { return false }
+    let files = await otherDesktopIndex.find(Set(found.agents.map(\.id)))
     try? avatars.adopt(files.mapValues(\.localID))
-    let transcripts = await poller.transcripts(of: agents)
-    return update { $0.transcripts = transcripts }
+    return update {
+      ($0.contact, $0.heardAt) = (.ok, Date())
+      ($0.agents, $0.desktop, $0.transcripts) = (found.agents, files, found.transcripts)
+    }
   }
 
   private func room(of session: SessionID) -> DesktopEntry? {
@@ -473,10 +492,15 @@ public actor Broker: HuddleBroker {
     let cwds = Dictionary(entries.values.map { ($0.hook.session, $0.hook.cwd) }, uniquingKeysWith: { first, _ in first })
     let hosts = avatars.config.hosts
     let heard = hosts.compactMap { others[$0] }.filter { -$0.heardAt.timeIntervalSinceNow < options.hostRetention }
+    // Another computer can name a session of this Mac, and must have no say in how that one is shown.
+    let here = Set(agents.map(\.id) + requests.map(\.session))
+    func add<Value>(_ found: [SessionID: Value], to known: inout [SessionID: Value]) {
+      known.merge(found.filter { !here.contains($0.key) }) { first, _ in first }
+    }
     let sessions = mergeSessions(
       agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, remote: heard.flatMap(\.agents),
-      desktop: heard.reduce(into: desktop) { $0.merge($1.desktop) { here, _ in here } },
-      transcripts: heard.reduce(into: transcripts) { $0.merge($1.transcripts) { here, _ in here } },
+      desktop: heard.reduce(into: desktop) { add($1.desktop, to: &$0) },
+      transcripts: heard.reduce(into: transcripts) { add($1.transcripts, to: &$0) },
       requests: requests, requestCwds: cwds, picture: avatars.shown)
     var next = Snapshot(
       revision: snapshot.revision, sessions: sessions, requests: requests, look: avatars.look,

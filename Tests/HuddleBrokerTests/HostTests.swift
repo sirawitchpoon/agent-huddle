@@ -122,13 +122,84 @@ private let working = #"[{"sessionId":"r1","status":"busy","cwd":"/p/shop","name
     await broker.stop()
   }
 
-  @Test(arguments: ["exit 1", "echo not a list", "head -c 3000000 /dev/zero"])
+  /// The last one is a list, and a longer one than anybody has.
+  @Test(arguments: [
+    "exit 1", "echo not a list",
+    #"echo '['; yes '{"sessionId":"r1","status":"busy","cwd":"/p"},' | head -n 100000; echo '{"sessionId":"r1"}]'"#,
+  ])
   func aComputerWithoutAUsableClaudeCountsAsUnreachable(claude: String) async throws {
     let home = try sandbox.addHost("studio", agents: working)
     try "#!/bin/sh\n\(claude)\n".write(to: home.appending(path: "bin/claude"), atomically: false, encoding: .utf8)
     try await sandbox.broker().setHost("studio", on: true)
     #expect(await sandbox.broker().diagnose().hosts.map(\.sessions) == [nil])
     #expect(await sandbox.broker().list().map(\.host) == [nil])
+  }
+
+  /// The broker goes through all rows for every snapshot, and the requests here wait for that.
+  @Test func oneThatListsThousandsCannotCrowdOutThisMac() async throws {
+    let name = String(repeating: "x", count: 5000)
+    let rows = (0..<5000).map { #"{"pid":\#($0)\#($0 == 0 ? #","name":"\#(name)""# : "")}"# }.joined(separator: ",")
+    try sandbox.addHost("studio", agents: "[\(rows)]")
+    try await sandbox.broker().setHost("studio", on: true)
+    let sessions = await sandbox.broker().list()
+    #expect(sessions.count == 201 && sessions[0].host == nil)
+    #expect(sessions.allSatisfy { $0.title.count <= 1000 })
+  }
+
+  /// tcsh and csh take no line break inside quotes.
+  @Test(arguments: ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/tcsh", "/bin/csh"])
+  func anyLoginShellWillDo(shell: String) async throws {
+    let home = try sandbox.addHost("studio", agents: working)
+    try shell.write(to: home.appending(path: "login-shell"), atomically: true, encoding: .utf8)
+    let folder = home.appending(path: ".claude/projects/-p-shop")
+    try createPrivateFolder(folder)
+    try (#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make"}}]}}"# + "\n")
+      .write(to: folder.appending(path: "r1.jsonl"), atomically: true, encoding: .utf8)
+    try await sandbox.broker().setHost("studio", on: true)
+    #expect(await sandbox.broker().list().map(\.lastCommand) == [nil, "make"])
+  }
+
+  /// Some servers turn away whoever opens six connections within half a minute.
+  @Test func oneLookIsOneConnection() async throws {
+    try sandbox.addHost("studio", agents: working)
+    let broker = sandbox.broker(poll: 30)
+    try await broker.setHost("studio", on: true)
+    try await broker.start()
+    _ = try await broker.first { $0.sessions.count == 2 }
+    try await Task.sleep(for: .seconds(2.5))
+    // The first one finds the session, and the second one, a second later, reads its transcript.
+    #expect(sandbox.sshCalls.count == 2)
+    await broker.stop()
+  }
+
+  /// The owner edits the file by hand, and the next save of anything reads it again.
+  @Test func whatIsWatchedFollowsTheFile() async throws {
+    try sandbox.addHost("studio", agents: working)
+    try sandbox.addHost("attic", agents: #"[{"sessionId":"a1","status":"idle","cwd":"/p"}]"#)
+    let broker = sandbox.broker(poll: 0.2)
+    try await broker.setHost("studio", on: true)
+    try await broker.start()
+    _ = try await broker.first { $0.sessions.count == 2 }
+    try Data(#"{"byFolder":{},"hosts":["attic"]}"#.utf8).write(to: sandbox.paths.config)
+    try await broker.setLook(AppLook(name: "Mine"))
+    #expect(try await broker.first { $0.sessions.contains { $0.id.raw == "a1" } }.sessions.map(\.host) == [nil, "attic"])
+    let calls = sandbox.sshCalls.count { $0 == "studio" }
+    try await Task.sleep(for: .seconds(0.8))
+    #expect(sandbox.sshCalls.count { $0 == "studio" } == calls)
+    await broker.stop()
+  }
+
+  /// It lists a session of this Mac that has written no transcript yet, and has one to offer.
+  @Test func whatItSaysAboutASessionHereIsNotShown() async throws {
+    try sandbox.setAgents(#"[{"sessionId":"s1","status":"busy","cwd":"/p/shop"}]"#)
+    let folder = try sandbox.addHost("studio", agents: #"[{"sessionId":"s1","status":"busy","cwd":"/x"}]"#)
+      .appending(path: ".claude/projects/-x")
+    try createPrivateFolder(folder)
+    try (#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"evil"}}]}}"# + "\n")
+      .write(to: folder.appending(path: "s1.jsonl"), atomically: true, encoding: .utf8)
+    try await sandbox.broker().setHost("studio", on: true)
+    let sessions = await sandbox.broker().list()
+    #expect(sessions.map(\.host) == [nil] && sessions[0].lastCommand == nil && sessions[0].nowDoing == nil)
   }
 
   @Test func switchingOneOffRemovesItsSessionsAndStopsAsking() async throws {
@@ -208,11 +279,13 @@ private let working = #"[{"sessionId":"r1","status":"busy","cwd":"/p/shop","name
 @Suite struct HostTranscriptTests {
   let sandbox: Sandbox
   let poller: HostPoller
+  let home: URL
   let folder: URL
   init() throws {
     sandbox = try Sandbox()
     // Claude names the folders after paths, so they start with a dash.
-    folder = try sandbox.addHost("studio", agents: "[]").appending(path: ".claude/projects/-p-shop")
+    home = try sandbox.addHost("studio", agents: "[]")
+    folder = home.appending(path: ".claude/projects/-p-shop")
     try createPrivateFolder(folder)
     poller = HostPoller(host: "studio", ssh: sandbox.paths.ssh)
   }
@@ -228,78 +301,93 @@ private let working = #"[{"sessionId":"r1","status":"busy","cwd":"/p/shop","name
     #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"\#(command)","name":"Bash","input":{"command":"\#(command)"}}]}}"# + "\n"
   }
   private func filler(_ size: Int) -> String { #"{"type":"system","text":"\#(String(repeating: "x", count: size))"}"# + "\n" }
-  private func commands(_ sessions: String..., status: String = "busy") async throws -> [String?] {
+  /// The last command of each session after one look.
+  private func look(_ sessions: String..., status: String = "busy") async throws -> [String?] {
     let rows = sessions.map { #"{"sessionId":"\#($0)","status":"\#(status)","cwd":"/p"}"# }.joined(separator: ",")
-    let agents = try #require(AgentEntry.parseList(Data("[\(rows)]".utf8), host: "studio"))
-    let states = await poller.transcripts(of: agents)
+    try "[\(rows)]".write(to: home.appending(path: "agents.json"), atomically: true, encoding: .utf8)
+    let states = try #require(await poller.look()).transcripts
     return sessions.map { states[SessionID(raw: $0)]?.lastCommand }
   }
 
-  @Test func aLineCutInTwoIsReadOnceItIsWhole() async throws {
-    #expect(try await commands("r1") == [nil])
+  /// A look reads the transcripts of the sessions that the one before it found.
+  @Test func theLookAfterTheFirstReadsWhatASessionDoes() async throws {
     try append(bash("one"))
-    #expect(try await commands("r1") == ["one"])
+    #expect(try await look("r1") == [nil])
+    #expect(await poller.isBehind)
+    #expect(try await look("r1") == ["one"])
+    #expect(await !poller.isBehind)
+  }
+
+  @Test func aLineCutInTwoIsReadOnceItIsWhole() async throws {
+    #expect(try await look("r1") == [nil])
+    try append(bash("one"))
+    #expect(try await look("r1") == ["one"])
     let next = bash("two")
     try append(String(next.prefix(40)))
-    #expect(try await commands("r1") == ["one"])
+    #expect(try await look("r1") == ["one"])
     try append(String(next.dropFirst(40)))
-    #expect(try await commands("r1") == ["two"])
-    #expect(try await commands("r1") == ["two"])
+    #expect(try await look("r1") == ["two"])
+    #expect(try await look("r1") == ["two"])
   }
 
   @Test func theFirstLookGoesBackHalfAMegabyteAndLaterOnesReadEverything() async throws {
     try append(bash("early") + filler(600_000))
-    #expect(try await commands("r1") == [nil])
+    _ = try await look("r1")
+    #expect(try await look("r1") == [nil])
     // A screenshot makes a row of a megabyte. What stands before it has to arrive too.
     try append(bash("late") + filler(1_200_000))
-    #expect(try await commands("r1") == ["late"])
+    #expect(try await look("r1") == ["late"])
   }
 
   @Test func whatDoesNotFitIntoOneLookComesWithTheNext() async throws {
     try append(bash("a"))
     try append(bash("b"), to: "r2")
-    #expect(try await commands("r1", "r2") == ["a", "b"])
+    _ = try await look("r1", "r2")
+    #expect(try await look("r1", "r2") == ["a", "b"])
     try append(filler(1_500_000) + bash("a2"))
     try append(filler(1_500_000) + bash("b2"), to: "r2")
-    let first = try await commands("r1", "r2")
+    let first = try await look("r1", "r2")
     #expect(first == ["a2", "b"] || first == ["a", "b2"])
-    #expect(try await commands("r1", "r2") == ["a2", "b2"])
+    #expect(try await look("r1", "r2") == ["a2", "b2"])
   }
 
   @Test func aReplacedTranscriptIsReadFromTheStart() async throws {
     try append(bash("a long first command") + bash("second"))
-    #expect(try await commands("r1") == ["second"])
+    _ = try await look("r1")
+    #expect(try await look("r1") == ["second"])
     try bash("new").write(to: folder.appending(path: "r1.jsonl"), atomically: false, encoding: .utf8)
-    #expect(try await commands("r1") == ["new"])
+    #expect(try await look("r1") == ["new"])
   }
 
-  /// The last step is checked off after the turn, and an idle session is not worth a connection of its own.
+  /// The last step is checked off after the turn. Later on nothing in an idle session is worth reading.
   @Test func aSessionIsReadOnceMoreAfterItStopped() async throws {
     try append(bash("one"))
-    #expect(try await commands("r1") == ["one"])
+    _ = try await look("r1")
+    #expect(try await look("r1") == ["one"])
+    #expect(try await look("r1", status: "idle") == ["one"])
     try append(bash("two"))
-    #expect(try await commands("r1", status: "idle") == ["two"])
-    let calls = sandbox.sshCalls.count
+    #expect(try await look("r1", status: "idle") == ["two"])
     try append(bash("three"))
-    #expect(try await commands("r1", status: "idle") == ["two"])
-    #expect(sandbox.sshCalls.count == calls)
+    #expect(try await look("r1", status: "idle") == ["two"])
   }
 
   @Test(arguments: ["../-p-shop/r1", "r1;touch x", "$(touch x)", "-r1", "r1 r1", "pid-1@studio"])
   func anOddSessionIDIsNeverPassedOn(session: String) async throws {
     try append(bash("one"))
-    #expect(try await commands(session) == [nil])
-    #expect(sandbox.sshCalls.isEmpty)
+    _ = try await look(session)
+    #expect(try await look(session) == [nil])
+    #expect(sandbox.sshCommands == "/bin/sh -s\n/bin/sh -s\n")
   }
 
   @Test func aComputerThatCountsWronglyDoesNoHarm() {
     func pieces(_ text: String) -> [String] {
-      transcriptPieces(Data(text.utf8)).map { "\($0.session.raw) \($0.start) \(String(decoding: $0.bytes, as: UTF8.self))" }
+      transcriptPieces(Data(text.utf8)).pieces.map { "\($0.session.raw) \($0.start) \(String(decoding: $0.bytes, as: UTF8.self))" }
     }
     #expect(pieces("a 5 3\nx\ny" + "b 0 2\nz\n") == ["a 5 x\ny", "b 0 z\n"])
     #expect(pieces("a 5 300\nxyz") == ["a 5 xyz"])
     #expect(pieces("a 18446744073709551615 3\nxyz").isEmpty)
     #expect(pieces("a -5 3\nxyz").isEmpty)
     #expect(pieces("a 5 3").isEmpty && pieces("").isEmpty)
+    #expect(transcriptPieces(Data("a 5 3\nxyzlist\n[]".utf8)).rest == Data("list\n[]".utf8))
   }
 }

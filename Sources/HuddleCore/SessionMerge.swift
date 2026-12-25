@@ -26,17 +26,26 @@ public struct AgentEntry: Sendable, Equatable {
   /// It works or waits for somebody.
   public var isActive: Bool { HuddleCore.state(of: self).isActive }
 
+  /// Another computer may be broken or worse. The broker goes through all rows for every snapshot, and must not be kept
+  /// from the requests here by that.
+  static let mostRemote = 200
+  private static let longestRemoteText = 1000
+
   /// Nil when the output is not a JSON array, which means the poll failed. An empty list is a real answer.
   public static func parseList(_ data: Data, host: String? = nil) -> [AgentEntry]? {
-    guard let rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+    guard var rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+    if host != nil { rows = Array(rows.prefix(mostRemote)) }
     return rows.compactMap { $0 as? JSONObject }.compactMap { row in
       // Two computers can have the same process id.
       let process = (row["pid"] as? Int).map { "pid-\($0)" + (host.map { "@" + $0 } ?? "") }
-      guard let id = row.string("sessionId") ?? process else { return nil }
+      func text(_ key: String) -> String? {
+        row.string(key).map { host == nil ? $0 : String($0.prefix(longestRemoteText)) }
+      }
+      guard let id = text("sessionId") ?? process else { return nil }
       return AgentEntry(
-        id: SessionID(raw: id), host: host, jobID: row.string("kind") == "background" ? row.string("id") : nil,
-        cwd: row.string("cwd") ?? "", name: row.string("name"), status: row.string("status"),
-        state: row.string("state"), waitingFor: row.string("waitingFor"))
+        id: SessionID(raw: id), host: host, jobID: text("kind") == "background" ? text("id") : nil,
+        cwd: text("cwd") ?? "", name: text("name"), status: text("status"), state: text("state"),
+        waitingFor: text("waitingFor"))
     }
   }
 }

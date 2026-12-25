@@ -77,6 +77,7 @@ struct MenuBarTests {
     let left: Display, right: Display
     let store = HuddleStore(broker: RecordingBroker([.bash("one", "make build")]))
     var connected: [Display]
+    var isDragging = false
     private(set) var controller: WindowController!
     private var following: Task<Void, Never>?
 
@@ -89,7 +90,7 @@ struct MenuBarTests {
       Self.forget()
       store.displayLock = nil
       store.mode = mode
-      controller = WindowController(store: store, displays: { [unowned self] in connected }) { nil }
+      controller = WindowController(store: store, displays: { [unowned self] in connected }, isDragging: { [unowned self] in isDragging }) { nil }
       controller.window.keepOutOfTheWay()
       store.onChange = { [weak self] in self?.controller.refresh() }
       following = Task { [store] in await store.follow() }
@@ -133,6 +134,43 @@ struct MenuBarTests {
     halves.lock(nil)
     try await halves.move(x: halves.left.frame.midX - halves.middle.x)
     #expect(halves.left.frame.contains(halves.middle))
+  }
+
+  /// Its top right corner is still on its display, and nearly all the rest of it is not.
+  @Test func aLockedWindowThatHangsOverTheEdgeComesBackToo() async throws {
+    let halves = try await Halves(mode: .panel)
+    halves.lock(halves.right)
+    let edge = halves.right.frame.minX
+    try await halves.move(x: edge + 40 - (halves.controller.window.frame.maxX - Glass.bleed))
+    #expect(halves.controller.window.frame.minX + Glass.bleed >= edge)
+  }
+
+  /// A session has something new while the owner is still dragging.
+  @Test func newsDoesNotPullTheWindowOutOfADrag() async throws {
+    let halves = try await Halves()
+    halves.lock(halves.right)
+    halves.isDragging = true
+    try await halves.move(x: -halves.left.frame.width)
+    let dragged = halves.middle
+    halves.store.onChange?()
+    #expect(halves.middle == dragged && halves.left.frame.contains(dragged))
+    halves.isDragging = false
+    try await Task.sleep(for: .seconds(0.3))
+    #expect(halves.right.frame.contains(halves.middle))
+  }
+
+  /// macOS moves the window when its display goes, and may do so before it tells about the displays.
+  @Test func aMoveByMacOSDoesNotReplaceThePlaceOnTheDisplayThatLeft() async throws {
+    let halves = try await Halves()
+    halves.lock(halves.right)
+    try await halves.move(x: 0, y: -60)
+    let place = halves.middle
+    halves.connected = [halves.left]
+    try await halves.move(x: 30, y: -90)
+    halves.controller.refresh()
+    halves.connected = [halves.left, halves.right]
+    halves.controller.refresh()
+    #expect(abs(halves.middle.x - place.x) <= 1 && abs(halves.middle.y - place.y) <= 1)
   }
 
   @Test func aLockedWindowRemembersItsPlaceOnEachDisplay() async throws {

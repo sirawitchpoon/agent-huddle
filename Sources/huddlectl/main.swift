@@ -75,7 +75,9 @@ func list() async {
   for session in sessions {
     let progress = session.steps.progress.map { "\($0.done)/\($0.total)" } ?? "-"
     let place = session.host.map { "on \($0)" } ?? ""
-    print("\(session.state)\t\(progress)\t\(session.title)\t\(session.projectRoot)\t\(describe(session.open))\t\(place)")
+    // A name can come from another computer and hold something that a terminal would obey.
+    let (title, folder) = (session.title.showingHiddenInProse, session.projectRoot.showingHiddenInProse)
+    print("\(session.state)\t\(progress)\t\(title)\t\(folder)\t\(describe(session.open))\t\(place)")
   }
   let linked = sessions.count { if case .deepLink = $0.open { true } else { false } }
   let remote = sessions.count { $0.host != nil }

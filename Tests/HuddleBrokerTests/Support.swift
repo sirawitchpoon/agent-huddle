@@ -26,13 +26,15 @@ final class Sandbox {
     try addProgram(paths.ssh, #"""
       while [ $# -gt 3 ]; do shift; done
       echo "$2" >>'\#(folder.path)/ssh-calls'
+      echo "$3" >>'\#(folder.path)/ssh-commands'
       export HOME='\#(folder.path)/hosts/'"$2"
       [ "$1" = -- ] && [ -d "$HOME" ] || exit 255
+      [ -r "$HOME/login-shell" ] && LOGIN_SHELL=$(cat "$HOME/login-shell")
       if [ -e "$HOME/hangs" ]; then echo $$ >"$HOME/hangs"; exec sleep 60; fi
       unset CLAUDE_CONFIG_DIR
       export PATH="$HOME/bin:/usr/bin:/bin"
       echo 'Welcome! {"type":"motd"}'
-      exec /bin/sh -c "$3"
+      exec "${LOGIN_SHELL:-/bin/sh}" -c "$3"
       """#)
   }
 
@@ -61,6 +63,9 @@ final class Sandbox {
   var sshCalls: [String] {
     ((try? String(contentsOf: folder.appending(path: "ssh-calls"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
   }
+
+  /// What ssh was told to run there.
+  var sshCommands: String { (try? String(contentsOf: folder.appending(path: "ssh-commands"), encoding: .utf8)) ?? "" }
 
   func addDesktopFile(room: String, session: String, title: String) throws {
     let folder = paths.desktopSessions.appending(path: "a/b")
