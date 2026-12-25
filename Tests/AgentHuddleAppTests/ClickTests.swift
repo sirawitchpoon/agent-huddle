@@ -63,6 +63,72 @@ struct ClickTests {
     #expect(await screen.broker.answers == ["one: allow"])
   }
 
+  /// Text is measured again when its column changes, for example when a scroll bar takes room from it.
+  @Test func textThatGrowsHasToBeReadToItsNewEnd() async throws {
+    @MainActor final class Reading { var done = false }
+    let reading = Reading()
+    let words = (1...40).map { "word\($0)" }.joined(separator: " ")
+    let window = FloatingWindow()
+    window.contentView = NSHostingView(rootView: CodeBlock(
+      text: words, readToEnd: Binding(get: { reading.done }, set: { reading.done = $0 })))
+    window.alphaValue = 0.01
+    defer { window.orderOut(nil) }
+    window.setFrame(CGRect(x: 0, y: 0, width: 500, height: 400), display: true)
+    window.orderFrontRegardless()
+    try await Task.sleep(for: .seconds(0.4))
+    #expect(reading.done)
+    window.setFrame(CGRect(x: 0, y: 0, width: 180, height: 400), display: true)
+    try await Task.sleep(for: .seconds(0.4))
+    #expect(!reading.done)
+    try Screen.scrollTextToEnd(in: window.contentView!)
+    try await Task.sleep(for: .seconds(0.4))
+    #expect(reading.done)
+  }
+
+  /// A new request is put in above the rows, and the list stays scrolled. Allow can then show without its command.
+  @Test func aCommandScrolledOutOfSightCannotBeAllowed() async throws {
+    let screen = Screen(requests: [.bash("one", "make build")])
+    await screen.settle(0.3)
+    var next = screen.store.snapshot
+    next.sessions += (0..<20).map {
+      Session(id: SessionID(raw: "w\($0)"), kind: .terminal, title: "Work \($0)", cwd: "/", projectRoot: "/", state: .working, avatar: .initials("WO"))
+    }
+    screen.store.apply(next)
+    await screen.settle()
+    // The heading and the command are out of sight, the buttons are not.
+    try screen.scrollList(to: 130)
+    await screen.settle()
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    try screen.scrollList(to: 0)
+    await screen.settle(0.2)
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    await screen.settle()
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
+  /// A request can arrive while the screen is locked. Its time starts when the owner can see it.
+  @Test func timeOutOfSightDoesNotCount() async throws {
+    let screen = Screen(requests: [.bash("one", "make build")])
+    screen.store.onScreen = false
+    await screen.settle()
+    try screen.click("Allow")
+    screen.store.onScreen = true
+    await screen.settle(0.2)
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    await screen.settle()
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
   /// Options are stacked, so one click must never be enough to send one.
   @Test func anOptionIsSentOnlyWithTheSendButton() async throws {
     let screen = Screen(requests: [.question("one", [("Where?", ["Here", "There"], false)])])
@@ -259,8 +325,10 @@ struct ClickTests {
   /// A picture that has grown has to answer a click over its whole width.
   @Test(arguments: [-19, 0, 19] as [CGFloat]) func aGrownPictureIsClickableToItsEdge(offset: CGFloat) async throws {
     let screen = Screen(requests: (0..<5).map { .bash("s\($0)", "ls") }, mode: .strip)
+    // The bar slides when the pictures arrive and again when the card closes.
+    await screen.settle()
     screen.store.stripCollapsed = true
-    await screen.settle(0.5)
+    await screen.settle()
     let middle = try screen.centre(of: "Session s2")
     let neighbour = try screen.centre(of: "Session s0")
     try screen.pointAtPictures(x: 2 * 52 + 26 + offset)
@@ -311,11 +379,11 @@ struct ClickTests {
     screen.store.route = .picture(session.id)
     await screen.settle(0.3)
     if own {
-      try screen.click("ใช้รูปเริ่มต้นแทน")
+      try screen.click("เอารูปนี้ออก")
       await screen.settle(0.2)
       #expect(await screen.broker.pictureFolders == ["/x"])
     } else {
-      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "ใช้รูปเริ่มต้นแทน") }
+      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "เอารูปนี้ออก") }
       try screen.click("บันทึก")
       await screen.settle(0.2)
       #expect(await screen.broker.pictureFolders.isEmpty)
@@ -566,15 +634,29 @@ final class Screen {
     return window.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
   }
 
+  /// Innermost first.
+  private static func scrollViews(_ view: NSView) -> [NSScrollView] {
+    view.subviews.flatMap(scrollViews) + ((view as? NSScrollView).map { [$0] } ?? [])
+  }
+
+  private static func scroll(_ view: NSScrollView, to y: CGFloat) {
+    view.contentView.scroll(to: CGPoint(x: 0, y: y))
+    view.reflectScrolledClipView(view.contentView)
+  }
+
   /// Scrolls the innermost text block that has more to show.
-  func scrollTextToEnd() throws {
-    func scrollViews(_ view: NSView) -> [NSScrollView] {
-      view.subviews.flatMap(scrollViews) + ((view as? NSScrollView).map { [$0] } ?? [])
-    }
-    guard let view = scrollViews(window.contentView!).first(where: {
+  static func scrollTextToEnd(in content: NSView) throws {
+    guard let view = scrollViews(content).first(where: {
       ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1
     }), let document = view.documentView else { throw NotFound(label: "scroll view", seen: []) }
-    view.contentView.scroll(to: CGPoint(x: 0, y: document.frame.height - view.contentView.bounds.height))
-    view.reflectScrolledClipView(view.contentView)
+    scroll(view, to: document.frame.height - view.contentView.bounds.height)
+  }
+
+  func scrollTextToEnd() throws { try Self.scrollTextToEnd(in: window.contentView!) }
+
+  /// Scrolls the whole list.
+  func scrollList(to y: CGFloat) throws {
+    guard let list = Self.scrollViews(window.contentView!).last else { throw NotFound(label: "list", seen: []) }
+    Self.scroll(list, to: y)
   }
 }

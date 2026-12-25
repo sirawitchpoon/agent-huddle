@@ -60,14 +60,16 @@ enum Demo {
       steps: [String] = [], command: String? = nil, background: Bool = false, picture: String? = nil
     ) {
       let url = picture.map { URL(filePath: "/Library/User Pictures/\($0).heic") }
-      sessions.append(Session(
+      var session = Session(
         id: SessionID(raw: id), kind: background ? .background(jobID: id) : .desktop(localID: "local_\(id)"),
         title: title, cwd: "/demo/\(folder)", projectRoot: "/demo/\(folder)", state: state, nowDoing: now,
         lastCommand: command,
         steps: StepList(steps: steps.enumerated().map { index, text in
           Step(text: text, status: index < done ? .completed : index == done ? .inProgress : .pending)
         }),
-        avatar: url.map { .picture($0, AvatarCrop()) } ?? .initials(initials(folder)), open: .none))
+        avatar: url.map { .picture($0, AvatarCrop()) } ?? .initials(initials(folder)), open: .none)
+      session.hasOwnPicture = url != nil
+      sessions.append(session)
     }
     func ask(_ session: String, tool: String, text: String, summary: String? = nil, body: PendingRequest.Body, age: Double) {
       requests.append(PendingRequest(

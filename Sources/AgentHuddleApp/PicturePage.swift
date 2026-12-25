@@ -98,7 +98,7 @@ struct PicturePage: View {
       }
       HStack(spacing: 8) {
         if session.hasOwnPicture {
-          Button(store.snapshot.defaultPicture == nil ? "ใช้ตัวย่อแทน" : "ใช้รูปเริ่มต้นแทน") { finish { await store.setPicture(nil, folder: session.projectRoot) } }
+          Button("เอารูปนี้ออก") { finish { await store.setPicture(nil, folder: session.projectRoot) } }
             .buttonStyle(PressStyle(look: .outline))
         }
         Button("บันทึก", action: save)

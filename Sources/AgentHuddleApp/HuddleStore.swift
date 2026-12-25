@@ -25,6 +25,8 @@ final class HuddleStore {
   }
   /// Top left corner of the window. A request locks its buttons again when this moves.
   var windowTop = CGPoint.zero
+  /// False while the window cannot be seen at all: a locked screen, a display that sleeps, another window on top.
+  var onScreen = true
   /// Height the window may use on the display it is on.
   var roomHeight: CGFloat = 700
   var roomWidth: CGFloat = 1400

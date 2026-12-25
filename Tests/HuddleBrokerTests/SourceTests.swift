@@ -169,6 +169,14 @@ private func toolUse(_ id: String, _ command: String = "ls") -> String {
     #expect(store.defaultPicture == .picture(url, AvatarCrop(zoom: 2)))
   }
 
+  /// The kernel names a folder in /tmp /private/tmp, and Foundation drops that again.
+  @Test func aProjectUnderPrivateKeepsItsPicture() throws {
+    var store = AvatarStore(paths: sandbox.paths)
+    let project = "/private" + sandbox.folder.path.replacing(/^\/private/, with: "")
+    try store.set(try picture(.png), crop: .init(), forFolder: project)
+    #expect(store.hasOwnPicture(project) && shown(store, project) != nil)
+  }
+
   @Test func aPictureFromElsewhereIsNotTheProjectsOwn() throws {
     var store = AvatarStore(paths: sandbox.paths)
     let file = try picture(.png)

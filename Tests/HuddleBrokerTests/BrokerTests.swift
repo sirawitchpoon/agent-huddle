@@ -28,6 +28,17 @@ private let allowed = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"
     await broker.stop()
   }
 
+  @Test func theBrokerSaysWhosePictureItIs() async throws {
+    let broker = sandbox.broker()
+    try await broker.start()
+    _ = try await broker.first { $0.sessions.count == 2 }
+    try await broker.setAvatar(URL(filePath: "/Library/User Pictures/Animals/Owl.heic"), crop: .init(), forFolder: "/p/one")
+    _ = try await broker.first { $0.sessions.map(\.hasOwnPicture) == [true, false] }
+    try await broker.setAvatar(nil, crop: .init(), forFolder: "/p/one")
+    _ = try await broker.first { $0.sessions.map(\.hasOwnPicture) == [false, false] }
+    await broker.stop()
+  }
+
   @Test func aLargeRequestArrivesWhole() async throws {
     let broker = sandbox.broker()
     try await broker.start()

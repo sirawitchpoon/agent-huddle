@@ -20,7 +20,7 @@ struct AvatarStore {
   }
 
   func avatar(for projectRoot: String) -> AvatarRef {
-    resolveAvatar(projectRoot: projectRoot, config, dir: paths.avatars)
+    resolveAvatar(projectRoot: key(projectRoot), config, dir: paths.avatars)
   }
 
   func hasOwnPicture(_ folder: String) -> Bool { config.byFolder[key(folder)] != nil }

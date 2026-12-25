@@ -43,7 +43,8 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 
 ## What guards an answer
 
-- The buttons work only after they have stood still for 600 ms. They lock again when the layout, the window or the state of the request changes, because the next request slides under the pointer after an answer.
+- The buttons work only after they have stood still for 600 ms. They lock again when the layout, the window or the state of the request changes, because the next request slides under the pointer after an answer. Time in which the window cannot be seen, such as a locked screen, does not count.
+- Allow works only while the whole block with the command is in view. The list around it scrolls, and a new request is put in above the rows.
 - Text that does not fit has to be scrolled to its end before Allow works. Text over 200 KB cannot be answered here.
 - Picking an option only marks it. A send button sends it.
 - Characters that a screen hides or that turn text around are written out, as in `⟨U+202E⟩`.
