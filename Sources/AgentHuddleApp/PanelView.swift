@@ -22,7 +22,7 @@ struct PanelView: View {
         Button { store.route = .look } label: {
           HStack(spacing: 7) {
             if let picture = store.snapshot.look.picture {
-              AvatarView(avatar: .picture(picture, store.snapshot.look.crop), size: 22, mood: .steady)
+              AvatarView(avatar: .picture(picture), size: 22, mood: .steady)
             }
             Text(store.snapshot.look.name).fontWeight(.semibold).lineLimit(1)
           }

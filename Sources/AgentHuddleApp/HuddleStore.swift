@@ -154,12 +154,34 @@ final class HuddleStore {
   }
 
   @discardableResult
-  func setPicture(_ image: URL?, crop: AvatarCrop = AvatarCrop(), folder: String?) async -> Bool {
-    do { try await broker.setAvatar(image, crop: crop, forFolder: folder) } catch {
+  func setPicture(_ picture: Picture?, for owner: PictureOwner) async -> Bool {
+    do { try await broker.setAvatar(picture, for: owner) } catch {
       say("ใช้ไฟล์นี้เป็นรูปไม่ได้")
       return false
     }
     return true
+  }
+
+  /// Gives the last one that could be used.
+  func addToLibrary(_ images: [URL]) async -> URL? {
+    var last: URL?
+    for image in images {
+      do { last = try await broker.addToLibrary(image) } catch { say("ใช้ \(image.lastPathComponent) เป็นรูปไม่ได้") }
+    }
+    return last
+  }
+
+  func removeFromLibrary(_ picture: URL) async -> Bool {
+    do { try await broker.removeFromLibrary(picture) } catch {
+      say("เอารูปนี้ออกจากคลังไม่ได้")
+      return false
+    }
+    return true
+  }
+
+  /// A colour for a new tile: one that no other session shows, as long as there is one.
+  func freeTile(for session: SessionID?) -> TileColor {
+    TilePalette.free(besides: snapshot.sessions.filter { $0.id != session }.compactMap { $0.avatar.picture?.tile })
   }
 
   /// False when the picture could not be used, so the page can stay open with the name still in it.

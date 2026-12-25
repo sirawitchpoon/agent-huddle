@@ -1,11 +1,18 @@
 import AppKit
+import HuddleBroker
 import HuddleCore
 import SwiftUI
 
 /// Made-up sessions for `--demo` and `--render`. Answers change the sample, nothing reaches Claude.
 actor DemoBroker: HuddleBroker {
-  private var snapshot = Demo.snapshot
+  private var snapshot: Snapshot
+  private var pictures: [PictureOwner: Picture] = [:]
   private var continuation: AsyncStream<Snapshot>.Continuation?
+
+  init(_ snapshot: Snapshot) {
+    self.snapshot = snapshot
+    for session in snapshot.sessions { if let owner = session.pictureOwner { pictures[owner] = session.avatar.picture } }
+  }
 
   nonisolated func snapshots() -> AsyncStream<Snapshot> {
     AsyncStream { continuation in Task { await self.attach(continuation) } }
@@ -23,11 +30,30 @@ actor DemoBroker: HuddleBroker {
 
   func dismiss(_ id: RequestID) { finish(id) }
 
-  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) {
-    for index in snapshot.sessions.indices where snapshot.sessions[index].projectRoot == folder {
-      snapshot.sessions[index].avatar = image.map { .picture($0, crop) } ?? .initials("AH")
-      snapshot.sessions[index].hasOwnPicture = image != nil
+  func setAvatar(_ picture: Picture?, for owner: PictureOwner) {
+    pictures[owner] = picture
+    snapshot.defaultPicture = pictures[.everyProject]
+    for index in snapshot.sessions.indices {
+      let session = snapshot.sessions[index]
+      let own = [PictureOwner.session(session.id), .project(session.projectRoot)].first { pictures[$0] != nil }
+      snapshot.sessions[index].pictureOwner = own
+      snapshot.sessions[index].avatar = pictures[own ?? .everyProject].map { .picture($0) }
+        ?? .initials(Demo.initials(URL(filePath: session.projectRoot).lastPathComponent))
     }
+    publish()
+  }
+
+  /// Only in the sample: the folder may be the owner's own.
+  func addToLibrary(_ image: URL) -> URL {
+    if !snapshot.library.contains(where: { $0.url == image }) {
+      snapshot.library.append(LibraryPicture(name: image.deletingPathExtension().lastPathComponent, url: image))
+      publish()
+    }
+    return image
+  }
+
+  func removeFromLibrary(_ picture: URL) {
+    snapshot.library.removeAll { $0.url == picture }
     publish()
   }
 
@@ -51,25 +77,30 @@ actor DemoBroker: HuddleBroker {
   }
 }
 
-enum Demo {
+@MainActor enum Demo {
   static let snapshot: Snapshot = {
+    let library = PictureLibrary.pictures(in: Paths().library)
+    let cutOuts = library.filter { PictureCache.artwork(at: $0.url)?.isCutOut == true }
     var sessions: [Session] = []
     var requests: [PendingRequest] = []
     func add(
       _ id: String, _ title: String, folder: String, state: SessionState, now: String? = nil, done: Int = 0,
-      steps: [String] = [], command: String? = nil, background: Bool = false, picture: String? = nil
+      steps: [String] = [], command: String? = nil, background: Bool = false, picture: String? = nil,
+      cutOut: (number: Int, preset: Int)? = nil
     ) {
-      let url = picture.map { URL(filePath: "/Library/User Pictures/\($0).heic") }
-      var session = Session(
+      let tile = cutOut.flatMap { number, preset in
+        cutOuts.isEmpty ? nil : Picture(url: cutOuts[number % cutOuts.count].url, tile: TilePalette.presets[preset].color)
+      }
+      let shown = tile ?? picture.map { Picture(url: URL(filePath: "/Library/User Pictures/\($0).heic")) }
+      sessions.append(Session(
         id: SessionID(raw: id), kind: background ? .background(jobID: id) : .desktop(localID: "local_\(id)"),
         title: title, cwd: "/demo/\(folder)", projectRoot: "/demo/\(folder)", state: state, nowDoing: now,
         lastCommand: command,
         steps: StepList(steps: steps.enumerated().map { index, text in
           Step(text: text, status: index < done ? .completed : index == done ? .inProgress : .pending)
         }),
-        avatar: url.map { .picture($0, AvatarCrop()) } ?? .initials(initials(folder)), open: .none)
-      session.hasOwnPicture = url != nil
-      sessions.append(session)
+        avatar: shown.map { .picture($0) } ?? .initials(initials(folder)),
+        pictureOwner: shown == nil ? nil : tile == nil ? .project("/demo/\(folder)") : .session(SessionID(raw: id))))
     }
     func ask(_ session: String, tool: String, text: String, summary: String? = nil, body: PendingRequest.Body, age: Double) {
       requests.append(PendingRequest(
@@ -80,20 +111,23 @@ enum Demo {
     }
     add("s1", "หน้าร้านใหม่", folder: "shop-web", state: .needsAnswer(1), now: "ขอ merge เข้า main", done: 6,
       steps: ["อ่านหน้าร้านเดิม", "วางโครงหน้าใหม่", "ย้ายตะกร้าสินค้า", "เพิ่ม test ตะกร้า", "ตรวจบนมือถือ", "เปิด PR", "Merge"],
-      picture: "Animals/Owl")
+      picture: "Animals/Owl", cutOut: (0, 0))
     add("s2", "บอทเตือนรดน้ำต้นไม้", folder: "plant-bot", state: .needsAnswer(1), now: "เก็บประวัติการรดน้ำไว้ที่ไหน?", done: 2,
-      steps: ["ร่างข้อความเตือน", "ทำรายการต้นไม้", "เก็บประวัติการรดน้ำ", "ตั้งเวลาเตือน", "ทดสอบส่งข้อความ"])
+      steps: ["ร่างข้อความเตือน", "ทำรายการต้นไม้", "เก็บประวัติการรดน้ำ", "ตั้งเวลาเตือน", "ทดสอบส่งข้อความ"],
+      cutOut: (1, 2))
     add("s3", "เว็บนามบัตร", folder: "name-card", state: .working, now: "แก้จังหวะพลิกการ์ด", done: 4,
       steps: ["อ่านโค้ดหน้าการ์ด", "แยกด้านหน้า/หลัง", "พลิกด้วยเมาส์", "พลิกด้วยคีย์บอร์ด", "ปรับจังหวะการพลิก", "ถ่ายภาพทุกขนาดจอ", "สรุปให้เลือก"],
       command: "node tools/shots.mjs --width 390", picture: "Animals/Penguin")
     add("s4", "รวมใบเสร็จธันวาคม", folder: "receipts", state: .working, now: "อ่านใบเสร็จใบที่ 31 จาก 84", done: 1,
       steps: ["รวบรวมไฟล์", "อ่านยอดแต่ละใบ", "จัดหมวด", "ทำตารางสรุป", "ตรวจยอดรวม"],
       command: "python3 read.py --month 12", background: true)
-    add("s5", "test ระบบแต้ม", folder: "points", state: .working, now: "เขียน test แต้มหมดอายุ", done: 3,
+    // With cut-outs this is the project of s1 with the same picture, told apart by the colour alone.
+    add("s5", "test ระบบแต้ม", folder: cutOuts.isEmpty ? "points" : "shop-web", state: .working, now: "เขียน test แต้มหมดอายุ", done: 3,
       steps: ["หาเคสที่ยังไม่มี test", "แต้มติดลบ", "แลกซ้ำ", "แต้มหมดอายุ", "รันทั้งชุด", "เปิด PR"],
-      command: "npx vitest run points", background: true, picture: "Animals/Parrot")
+      command: "npx vitest run points", background: true, picture: "Animals/Parrot", cutOut: (0, 4))
     for (index, folder) in ["trip", "photos", "clips", "notes", "mail", "budget", "recipes", "garden"].enumerated() {
-      add("r\(index)", "งาน \(folder)", folder: folder, state: .idle, picture: index == 0 ? "Animals/Zebra" : nil)
+      add("r\(index)", "งาน \(folder)", folder: folder, state: .idle, picture: index == 0 ? "Animals/Zebra" : nil,
+        cutOut: index == 1 ? (2, 5) : nil)
     }
     ask("s1", tool: "Bash",
       text: "gh pr merge 42 --squash --delete-branch --repo example/shop-web --subject \"feat(shop): new storefront\"",
@@ -109,21 +143,22 @@ enum Demo {
       .init(kind: "five_hour", percent: 34, resetsAt: Date(timeIntervalSinceNow: 7300)),
       .init(kind: "seven_day", percent: 73, resetsAt: Date(timeIntervalSinceNow: 190_000)),
     ])
-    return Snapshot(revision: 1, sessions: sessions, requests: requests, usage: usage)
+    return Snapshot(revision: 1, sessions: sessions, requests: requests, library: library, usage: usage)
   }()
 
   /// A command too long for the block, to see the read-to-the-end rule.
   static let longCommand = (1...24).map { "echo step-\($0) && \\" }.joined(separator: "\n") + "\nrm -rf build"
 
-  private static func initials(_ folder: String) -> String {
+  fileprivate nonisolated static func initials(_ folder: String) -> String {
     let words = folder.split(separator: "-")
     return (words.count > 1 ? "\(words[0].prefix(1))\(words[1].prefix(1))" : "\(folder.prefix(2))").uppercased()
   }
 }
 
 /// `--render <folder>` draws every state over a colourful backdrop, so a visual change can be checked without clicking.
-/// Glass exists only on the real screen, so this shows its windows for a moment and takes a picture of them. It can see
-/// no window but its own.
+/// Glass exists only on the real screen, so this shows its windows for a moment and takes a picture of them. They lie
+/// behind every other window, on the last display, because the owner goes on working meanwhile. It can see no window but
+/// its own.
 @MainActor
 enum Renderer {
   static func run(into folder: URL) {
@@ -142,7 +177,13 @@ enum Renderer {
       shot("strip-worst\(suffix)", dark, folder, plain: dark ? .white : .black) { $0.mode = .strip }
     }
     shot("only-active", false, folder) { $0.mode = .panel; $0.onlyActive = true }
-    shot("picture", false, folder) { $0.mode = .panel; $0.route = .picture(SessionID(raw: "s1")) }
+    shot("picture", false, folder) { $0.mode = .panel; $0.route = .picture(SessionID(raw: "s3")) }
+    if let tiled = Demo.snapshot.sessions.first(where: { $0.avatar.picture?.tile != nil }) {
+      for dark in [false, true] {
+        shot("picture-colour\(dark ? "-dark" : "")", dark, folder) { $0.mode = .panel; $0.route = .picture(tiled.id) }
+      }
+      shot("strip-picture", false, folder, pointer: 234) { $0.mode = .strip; $0.route = .picture(tiled.id) }
+    }
     shot("long-command", false, folder) { store in
       store.mode = .panel
       var next = Demo.snapshot
@@ -161,7 +202,7 @@ enum Renderer {
     let keys = ["mode", "onlyActive"]
     let saved = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
     defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
-    let store = HuddleStore(broker: DemoBroker())
+    let store = HuddleStore(broker: DemoBroker(Demo.snapshot))
     store.onlyActive = false
     store.roomHeight = 1200
     store.apply(Demo.snapshot)
@@ -177,12 +218,16 @@ enum Renderer {
     let desktop = NSHostingView(rootView: Backdrop(dark: dark, plain: plain))
     desktop.sizingOptions = []
     backdrop.contentView = desktop
-    [backdrop, window].forEach { $0.appearance = look }
-    let screen = NSScreen.screens[0].frame
-    window.setFrame(CGRect(x: 80, y: 40, width: 900, height: screen.height - 120), display: true)
+    for part in [backdrop, window] {
+      part.appearance = look
+      part.level = .behindEverything
+      part.ignoresMouseEvents = true
+    }
+    let screen = NSScreen.screens.last!.frame
+    window.setFrame(CGRect(x: screen.minX + 80, y: screen.minY + 40, width: 900, height: screen.height - 120), display: true)
     window.orderFrontRegardless()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
-    let frame = CGRect(x: 80, y: screen.height - 100 - size.height, width: size.width, height: size.height)
+    let frame = CGRect(x: screen.minX + 80, y: screen.maxY - 100 - size.height, width: size.width, height: size.height)
     backdrop.setFrame(frame.insetBy(dx: -30, dy: -30), display: true)
     window.setFrame(frame, display: true)
     backdrop.orderFrontRegardless()
@@ -194,7 +239,7 @@ enum Renderer {
     }
     // Long enough for layout, pictures, springs, and the moment that keeps new buttons locked.
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.1))
-    if let image = capture([window, backdrop], backdrop.frame, screenTop: screen.maxY) {
+    if let image = capture([window, backdrop], backdrop.frame, screenTop: NSScreen.screens[0].frame.maxY) {
       try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
         .write(to: folder.appending(path: "\(name).png"))
     }

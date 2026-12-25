@@ -61,21 +61,22 @@ public struct Session: Sendable, Equatable, Identifiable {
   public var kind: SessionKind
   public var title: String
   public var cwd: String
-  /// The folder the session belongs to, with any worktree suffix removed. Avatars are chosen by it.
+  /// The folder the session belongs to, with any worktree suffix removed.
   public var projectRoot: String
   public var state: SessionState
   public var nowDoing: String?
   public var lastCommand: String?
   public var steps: StepList
   public var avatar: AvatarRef
-  /// False when the picture is the default one, or that of a folder further up.
-  public var hasOwnPicture = false
+  /// Set when the picture belongs to exactly this session or this project. Nil for initials, the default picture and
+  /// that of a folder further up.
+  public var pictureOwner: PictureOwner?
   public var open: OpenTarget
 
   public init(
     id: SessionID, kind: SessionKind, title: String, cwd: String, projectRoot: String,
     state: SessionState, nowDoing: String? = nil, lastCommand: String? = nil,
-    steps: StepList = StepList(), avatar: AvatarRef, open: OpenTarget = .none
+    steps: StepList = StepList(), avatar: AvatarRef, pictureOwner: PictureOwner? = nil, open: OpenTarget = .none
   ) {
     self.id = id
     self.kind = kind
@@ -87,6 +88,7 @@ public struct Session: Sendable, Equatable, Identifiable {
     self.lastCommand = lastCommand
     self.steps = steps
     self.avatar = avatar
+    self.pictureOwner = pictureOwner
     self.open = open
   }
 }

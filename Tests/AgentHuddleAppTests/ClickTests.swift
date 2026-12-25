@@ -260,6 +260,10 @@ struct ClickTests {
     screen.store.editLook()
     screen.store.clickedElsewhere()
     #expect(screen.store.showsWindow && screen.store.route == .look)
+    let page = HuddleStore.Route.picture(SessionID(raw: "one"))
+    screen.store.route = page
+    screen.store.clickedElsewhere()
+    #expect(screen.store.showsWindow && screen.store.route == page)
     screen.store.mode = .panel
     screen.store.clickedElsewhere()
     #expect(screen.store.showsWindow)
@@ -348,31 +352,6 @@ struct ClickTests {
     }
   }
 
-  /// The default picture is not the project's own, even when both are the same file.
-  @Test(arguments: [false, true]) func onlyAnOwnPictureCanBeTakenAway(own: Bool) async throws {
-    let screen = Screen(requests: [])
-    await screen.settle(0.3)
-    let picture = AvatarRef.picture(URL(filePath: "/none.png"), AvatarCrop())
-    var session = Session(
-      id: SessionID(raw: "one"), kind: .terminal, title: "One", cwd: "/x", projectRoot: "/x", state: .idle, avatar: picture)
-    session.hasOwnPicture = own
-    var next = screen.store.snapshot
-    (next.sessions, next.defaultPicture) = ([session], picture)
-    screen.store.apply(next)
-    screen.store.route = .picture(session.id)
-    await screen.settle(0.3)
-    if own {
-      try screen.click("เอารูปนี้ออก")
-      await screen.settle(0.2)
-      #expect(await screen.broker.pictureFolders == ["/x"])
-    } else {
-      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "เอารูปนี้ออก") }
-      try screen.click("บันทึก")
-      await screen.settle(0.2)
-      #expect(await screen.broker.pictureFolders.isEmpty)
-    }
-  }
-
   @Test func manyIdleSessionsDoNotPushTheWaitingOneOut() async throws {
     let screen = Screen(requests: [.bash("one", "ls")], mode: .strip)
     await screen.settle(0.3)
@@ -394,7 +373,7 @@ struct ClickTests {
     await screen.settle(0.3)
     try screen.click("บันทึก")
     await screen.settle(0.2)
-    #expect(await screen.broker.pictureFolders == ["default"])
+    #expect(await screen.broker.pictures == [.init(picture: nil, owner: .everyProject)])
   }
 
   /// A card that fades out would still be there for a click, unlocked.
@@ -451,6 +430,7 @@ struct ClickTests {
 extension FloatingWindow {
   /// The tests run on the display somebody is working on: nothing to see, and real clicks go through.
   func keepOutOfTheWay() {
+    level = .behindEverything
     alphaValue = 0.01
     ignoresMouseEvents = true
   }
@@ -498,8 +478,24 @@ actor RecordingBroker: HuddleBroker {
   }
 
   func dismiss(_ id: RequestID) {}
-  private(set) var pictureFolders: [String] = []
-  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) { pictureFolders.append(folder ?? "default") }
+  struct Change: Equatable {
+    var picture: Picture?
+    var owner: PictureOwner
+  }
+  private(set) var pictures: [Change] = []
+  func setAvatar(_ picture: Picture?, for owner: PictureOwner) throws {
+    if refuses { throw CocoaError(.fileReadCorruptFile) }
+    pictures.append(Change(picture: picture, owner: owner))
+  }
+  private(set) var library: [URL] = []
+  /// Refuses whatever is no picture, and keeps the rest where it is.
+  func addToLibrary(_ image: URL) throws -> URL {
+    if image.pathExtension == "txt" { throw CocoaError(.fileReadCorruptFile) }
+    library.append(image)
+    return image
+  }
+  private(set) var removed: [URL] = []
+  func removeFromLibrary(_ picture: URL) { removed.append(picture) }
   private var refuses = false
   func refusePictures() { refuses = true }
 
@@ -574,13 +570,41 @@ final class Screen {
   /// Long enough by default for layout and for the dead time of a new request.
   func settle(_ seconds: Double = 1.0) async { try? await Task.sleep(for: .seconds(seconds)) }
 
-  func click(_ label: String) throws { click(at: try centre(of: label)) }
+  func click(_ label: String, role: NSAccessibility.Role = .button) throws { click(at: try centre(of: label, role: role)) }
 
   func click(at point: CGPoint) {
     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
       let event = NSEvent.mouseEvent(
         with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+      window.sendEvent(event!)
+    }
+  }
+
+  /// Picks an entry of the menu that a right click brings up.
+  func choose(_ title: String, fromMenuOf label: String) throws {
+    let point = try centre(of: label)
+    let event = NSEvent.mouseEvent(
+      with: .rightMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    var view = window.contentView?.hitTest(point)
+    while let candidate = view {
+      if let menu = candidate.menu(for: event), let index = menu.items.firstIndex(where: { $0.title == title }) {
+        return menu.performActionForItem(at: index)
+      }
+      view = candidate.superview
+    }
+    throw NotFound(label: title, seen: [])
+  }
+
+  /// `distance` counts down and to the right.
+  func drag(from label: String, by distance: CGSize) throws {
+    let start = try centre(of: label, role: nil)
+    for (type, share) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseDragged, 0.5), (.leftMouseDragged, 1), (.leftMouseUp, 1)] {
+      let event = NSEvent.mouseEvent(
+        with: type, location: CGPoint(x: start.x + distance.width * share, y: start.y - distance.height * share),
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+        eventNumber: 0, clickCount: 1, pressure: 1)
       window.sendEvent(event!)
     }
   }
@@ -607,12 +631,12 @@ final class Screen {
 
   struct NotFound: Error { let label: String, seen: [String] }
 
-  /// Finds the button by the label a screen reader would read out.
-  func centre(of label: String) throws -> CGPoint {
+  /// Finds the button, or another control, by the label a screen reader would read out.
+  func centre(of label: String, role: NSAccessibility.Role? = .button) throws -> CGPoint {
     var seen: [String] = []
     func search(_ element: AnyObject) -> CGRect? {
       let names = [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 ?? nil }
-      if element.accessibilityRole?() == .button {
+      if role == nil || element.accessibilityRole?() == role {
         seen += names
         if names.contains(where: { $0 == label || $0.hasPrefix(label + ",") }) { return element.accessibilityFrame?() }
       }

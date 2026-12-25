@@ -54,13 +54,22 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 ## The window
 
 - Three modes, remembered between launches: **panel** (every session by name), **strip** (one bar of pictures) and **menu bar** (`hidden` in code: only the icon, with a red count while something waits). In the menu bar mode a click on the icon opens the panel under it, and a click elsewhere closes it, except on the pages for pictures and names. A new request never opens it by itself. Opening the app again also opens the panel, for a menu bar that is too full to show the icon.
-- Red means one thing: a session is waiting for you.
+- Red means one thing: a session is waiting for you. No preset colour for a picture reads as red.
 - **Glass.** The surfaces are Liquid Glass, and older systems get a material. What has to be read before a click lies on a solid surface: the command, the folder, the warning and the buttons. The window has a clear edge of `Glass.bleed` for the shadow, and `WindowController.frame` makes up for it.
 - **The strip is a Dock.** `DockMath` lets the pictures grow near the pointer and keeps the spot under the pointer in place. The bar grows into room that is already set aside, so nothing below it moves and no button locks. `PointerReader` follows the pointer, because the window is neither key nor in the active app. With Reduce Motion the pictures keep their size. Idle sessions that do not fit the display are counted as +N; waiting and working ones are always shown.
 - Idle sessions can be hidden. A session that starts to work or to wait comes back by itself.
-- A project without a picture shows the default picture, or its initials. A worktree counts as the project it was made from.
 - The app takes a name and a picture (`AppLook`). Both show at once, the picture also in the Finder. `scripts/install-app.sh` gives the bundle the same name. The hook path does not contain the name.
 - Quit, SIGTERM and a failed start stop the broker first and then call `terminate`. Calling `terminate` straight from the main queue hangs, because it waits for work on that queue.
+
+## Pictures
+
+- **Whose picture shows.** The session's own, then that of the longest folder around its project, then the default picture, then initials. A worktree counts as the project it was made from. `Session.pictureOwner` says what the picture is set on, and is nil when it comes from further up.
+- **What a session is.** `--resume` and `--continue` keep the session id, `--fork-session` and `/clear` give a new one. Claude Desktop keeps its own `local_…` id for the room across `/clear`. So a picture is stored under that id when Desktop knows the session, and under the session id otherwise. The Desktop file can be found later than the session, so both are looked up, and a picture that was chosen before moves to the room as soon as the room is known. Entries of sessions that are gone stay, because `--resume` can bring them back.
+- **The library is a folder**, `library` next to `config.json`. Its image files are the list, so files can be dropped there in Finder. Removing one moves it to the Trash. A chosen picture is copied into `avatars` under the hash of its content, so a session keeps it whatever happens to the library.
+- **Tiles.** A picture is a cut-out when at least a tenth of its pixels are clear. The owner can lay it on a colour, and then one file tells many sessions apart. `Artwork` reads the rest from the pixels each time a file is loaded and nothing of it is stored: clear edges are trimmed, and artwork in one ink is drawn white or near-black, whichever has more contrast. `TileFit` is the one place that decides how large artwork is. Without a colour a picture fills its frame.
+- **A tile looks like glass and is drawn.** Tinted system glass turns grey in a window that is not key, which ours never is. The clear kind takes on the wallpaper, and then a session would not keep its colour. `TilePane` draws the same pane on every macOS, in the menu bar and in the Finder.
+- **Centred for the eye.** Artwork is placed by its centre of gravity and not only by its bounds, or a mark with a tail such as a J would sit too high.
+- **Saving `config.json`.** Every save starts from the file as it is on disk, so what was added by hand stays. A colour that cannot be read costs that colour and nothing else. A file that cannot be read at all is kept as `config-unreadable-<time>.json` before a new one is written.
 
 ## Reasons from your own gate hook
 
@@ -90,5 +99,6 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 ## Tests
 
 - `swift test`: the state machine, the parsers, the broker with the real `huddle-hook`, and real mouse events on the real window.
+  Its windows are nearly clear and lie behind all others, and so do those of `--render`, which also go to the last display. Somebody is working on this Mac meanwhile.
 - `node Tests/E2E/run.mjs`: the real `claude`, in its own `CLAUDE_CONFIG_DIR`, against a fake API. No login, no model, and no session of yours is touched.
 - `node --test scripts/*.test.mjs`: the two installers, on stand-in files in temporary folders.

@@ -22,7 +22,10 @@ struct AvatarView: NSViewRepresentable {
 }
 
 final class AvatarNSView: NSView {
+  /// The shadow of a tile. `frameView` cuts off all that lies outside of it.
+  private let ground = CALayer()
   private let frameView = NSView()
+  private let pane = CALayer()
   private let imageView = NSImageView()
   private let initials = CATextLayer()
   private var shown: (avatar: AvatarRef, size: CGFloat)?
@@ -42,7 +45,13 @@ final class AvatarNSView: NSView {
     imageView.animates = true
     initials.alignmentMode = .center
     initials.isWrapped = false
+    ground.shadowColor = .black
+    layer?.addSublayer(ground)
     addSubview(frameView)
+    frameView.layer?.addSublayer(pane)
+    imageView.wantsLayer = true
+    imageView.layer?.masksToBounds = false
+    imageView.layer?.shadowColor = .black
     frameView.addSubview(imageView)
     frameView.layer?.addSublayer(initials)
   }
@@ -79,20 +88,37 @@ final class AvatarNSView: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
+    layoutTile(avatar.picture?.tile, size: size)
     switch avatar {
-    case .picture(let url, let crop):
-      guard let image = PictureCache.image(at: url), image.size.width > 0 else {
-        return showInitials("?", size: size)
-      }
+    case .picture(let picture):
+      guard let artwork = PictureCache.artwork(at: picture.url) else { return showInitials("?", size: size) }
       initials.isHidden = true
       imageView.isHidden = false
-      imageView.image = image
-      imageView.frame = crop.frame(imageSize: image.size, box: size)
+      imageView.image = artwork.image(on: picture.tile)
+      var place = picture.frame(of: artwork, box: size)
+      place.origin.y = size - place.maxY  // This view counts from the top, `frameView` from the bottom.
+      imageView.frame = place
       frameView.layer?.backgroundColor = NSColor(light: 0xF1F2F5, dark: 0x26282D).cgColor(in: self)
       frameView.layer?.borderWidth = 0
     case .initials(let text):
       showInitials(text, size: size)
     }
+  }
+
+  private func layoutTile(_ tile: TileColor?, size: CGFloat) {
+    let box = CGRect(x: 0, y: 0, width: size, height: size)
+    pane.frame = box
+    pane.contents = tile.flatMap { TilePane.image($0, size: size) }
+    ground.frame = box
+    ground.shadowPath = TilePane.outline(box)
+    // The shadow counts from the bottom in a view of AppKit's own, and from the top in this one.
+    func cast(_ layer: CALayer?, _ shadow: (alpha: CGFloat, radius: CGFloat, drop: CGFloat), down: CGFloat) {
+      layer?.shadowOpacity = tile == nil ? 0 : Float(shadow.alpha)
+      layer?.shadowRadius = shadow.radius
+      layer?.shadowOffset = CGSize(width: 0, height: down * shadow.drop)
+    }
+    cast(ground, TilePane.ground(size: size), down: 1)
+    if let tile { cast(imageView.layer, TilePane.lift(tile, size: size), down: -1) } else { imageView.layer?.shadowOpacity = 0 }
   }
 
   private func showInitials(_ text: String, size: CGFloat) {
@@ -114,8 +140,8 @@ final class AvatarNSView: NSView {
   }
 
   private func startMotion() {
-    guard let layer = frameView.layer else { return }
-    layer.removeAllAnimations()
+    let layers = [ground, frameView.layer].compactMap(\.self)
+    layers.forEach { $0.removeAllAnimations() }
     guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
     let motion = CAKeyframeAnimation(keyPath: "transform.translation.y")
     motion.repeatCount = .infinity
@@ -131,7 +157,7 @@ final class AvatarNSView: NSView {
     case .still, .steady, nil:
       return
     }
-    layer.add(motion, forKey: "mood")
+    layers.forEach { $0.add(motion, forKey: "mood") }
   }
 }
 
@@ -140,43 +166,5 @@ extension NSColor {
     var result = cgColor
     view.effectiveAppearance.performAsCurrentDrawingAppearance { result = self.cgColor }
     return result
-  }
-}
-
-extension AvatarCrop {
-  /// Where the whole picture goes so that the crop centre lands in the middle of the box.
-  /// Zoom 1 means the shorter side fills the box, so no crop shows an empty edge.
-  func frame(imageSize: CGSize, box: CGFloat) -> CGRect {
-    let scale = box / min(imageSize.width, imageSize.height) * zoom
-    let width = imageSize.width * scale
-    let height = imageSize.height * scale
-    func origin(_ centre: Double, _ length: CGFloat) -> CGFloat {
-      min(0, max(box - length, box / 2 - centre * length))
-    }
-    return CGRect(x: origin(centerX, width), y: origin(centerY, height), width: width, height: height)
-  }
-}
-
-extension AppLook {
-  /// The owner's picture as a small rounded image, for the menu bar and the Finder. Nil without a picture.
-  @MainActor func image(size: CGFloat) -> NSImage? {
-    guard let picture, let source = PictureCache.image(at: picture), source.size.width > 0 else { return nil }
-    let place = crop.frame(imageSize: source.size, box: size)
-    return NSImage(size: CGSize(width: size, height: size), flipped: true) { box in
-      NSBezierPath(roundedRect: box, xRadius: size * 0.24, yRadius: size * 0.24).addClip()
-      source.draw(in: place, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-      return true
-    }
-  }
-}
-
-@MainActor enum PictureCache {
-  private static let cache = NSCache<NSURL, NSImage>()
-
-  static func image(at url: URL) -> NSImage? {
-    if let hit = cache.object(forKey: url as NSURL) { return hit }
-    guard let image = NSImage(contentsOf: url) else { return nil }
-    cache.setObject(image, forKey: url as NSURL)
-    return image
   }
 }
