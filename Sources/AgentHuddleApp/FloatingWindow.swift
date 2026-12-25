@@ -24,6 +24,11 @@ final class FloatingWindow: NSPanel {
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+extension NSWindow.Level {
+  /// Just above the desktop and its icons, for windows nobody should notice while something is tested.
+  static let behindEverything = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+}
+
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
   /// The window is rarely key, so without this the first click on a button would be swallowed.
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
