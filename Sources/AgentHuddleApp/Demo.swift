@@ -62,6 +62,13 @@ actor DemoBroker: HuddleBroker {
     publish()
   }
 
+  func setHost(_ name: String, on: Bool) {
+    guard let index = snapshot.hosts.firstIndex(where: { $0.name == name }) else { return }
+    snapshot.hosts[index] = RemoteHost(name: name, isOn: on, contact: on ? .ok : .never)
+    if !on { snapshot.sessions.removeAll { $0.host == name } }
+    publish()
+  }
+
   private func finish(_ id: RequestID) {
     guard let request = snapshot.requests.first(where: { $0.id == id }) else { return }
     snapshot.requests.removeAll { $0.id == id }
@@ -86,7 +93,7 @@ actor DemoBroker: HuddleBroker {
     func add(
       _ id: String, _ title: String, folder: String, state: SessionState, now: String? = nil, done: Int = 0,
       steps: [String] = [], command: String? = nil, background: Bool = false, picture: String? = nil,
-      cutOut: (number: Int, preset: Int)? = nil
+      cutOut: (number: Int, preset: Int)? = nil, host: String? = nil
     ) {
       let tile = cutOut.flatMap { number, preset in
         cutOuts.isEmpty ? nil : Picture(url: cutOuts[number % cutOuts.count].url, tile: TilePalette.presets[preset].color)
@@ -100,7 +107,7 @@ actor DemoBroker: HuddleBroker {
           Step(text: text, status: index < done ? .completed : index == done ? .inProgress : .pending)
         }),
         avatar: shown.map { .picture($0) } ?? .initials(initials(folder)),
-        pictureOwner: shown == nil ? nil : tile == nil ? .project("/demo/\(folder)") : .session(SessionID(raw: id))))
+        pictureOwner: shown == nil ? nil : tile == nil ? .project("/demo/\(folder)") : .session(SessionID(raw: id)), host: host))
     }
     func ask(_ session: String, tool: String, text: String, summary: String? = nil, body: PendingRequest.Body, age: Double) {
       requests.append(PendingRequest(
@@ -125,6 +132,10 @@ actor DemoBroker: HuddleBroker {
     add("s5", "test ระบบแต้ม", folder: cutOuts.isEmpty ? "points" : "shop-web", state: .working, now: "เขียน test แต้มหมดอายุ", done: 3,
       steps: ["หาเคสที่ยังไม่มี test", "แต้มติดลบ", "แลกซ้ำ", "แต้มหมดอายุ", "รันทั้งชุด", "เปิด PR"],
       command: "npx vitest run points", background: true, picture: "Animals/Parrot", cutOut: (0, 4))
+    // The project of s1 once more, on another computer.
+    add("s6", "ย้ายฐานข้อมูลร้านขึ้นเครื่องใหม่", folder: "shop-web", state: .waiting("permission prompt"), now: "ตรวจข้อมูลที่ย้ายมา", done: 2,
+      steps: ["สำรองข้อมูล", "ย้ายตาราง", "ตรวจข้อมูลที่ย้ายมา", "สลับไปใช้ตัวใหม่"],
+      command: "pg_restore --list shop.dump", picture: "Animals/Owl", host: "studio")
     for (index, folder) in ["trip", "photos", "clips", "notes", "mail", "budget", "recipes", "garden"].enumerated() {
       add("r\(index)", "งาน \(folder)", folder: folder, state: .idle, picture: index == 0 ? "Animals/Zebra" : nil,
         cutOut: index == 1 ? (2, 5) : nil)
@@ -143,7 +154,11 @@ actor DemoBroker: HuddleBroker {
       .init(kind: "five_hour", percent: 34, resetsAt: Date(timeIntervalSinceNow: 7300)),
       .init(kind: "seven_day", percent: 73, resetsAt: Date(timeIntervalSinceNow: 190_000)),
     ])
-    return Snapshot(revision: 1, sessions: sessions, requests: requests, library: library, usage: usage)
+    let hosts = [
+      RemoteHost(name: "studio", isOn: true, contact: .ok), RemoteHost(name: "build-box", isOn: false),
+      RemoteHost(name: "attic", isOn: true, contact: .unreachable(since: Date())),
+    ]
+    return Snapshot(revision: 1, sessions: sessions, requests: requests, library: library, usage: usage, hosts: hosts)
   }()
 
   /// A command too long for the block, to see the read-to-the-end rule.
@@ -169,8 +184,10 @@ enum Renderer {
       shot("panel\(suffix)", dark, folder) { $0.mode = .panel }
       shot("strip\(suffix)", dark, folder) { $0.mode = .strip }
       shot("dock\(suffix)", dark, folder, pointer: 190) { $0.mode = .strip; $0.stripCollapsed = true }
+      shot("dock-remote\(suffix)", dark, folder, pointer: 130) { $0.mode = .strip; $0.stripCollapsed = true }
       shot("question\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .session(SessionID(raw: "s2")) }
       shot("detail\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .session(SessionID(raw: "s3")) }
+      shot("detail-remote\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .session(SessionID(raw: "s6")) }
       shot("settings\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .look }
       // The hardest wallpapers to read on: a white window in dark mode, a black one in light mode.
       shot("panel-worst\(suffix)", dark, folder, plain: dark ? .white : .black) { $0.mode = .panel }

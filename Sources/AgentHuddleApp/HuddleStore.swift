@@ -204,6 +204,12 @@ final class HuddleStore {
     return true
   }
 
+  func setHost(_ name: String, on: Bool) {
+    Task {
+      do { try await broker.setHost(name, on: on) } catch { say("บันทึกการตั้งค่าไม่ได้") }
+    }
+  }
+
   func open(_ session: Session) {
     if SessionOpener.open(session.open) { setBarOpen(false) } else { say("เปิดห้องนี้จากที่นี่ไม่ได้") }
   }

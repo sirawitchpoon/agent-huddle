@@ -26,6 +26,13 @@ public enum SessionState: Sendable, Equatable {
   /// Claude waits for something the widget cannot answer. The text is Claude's own wording.
   case waiting(String)
   case idle, done, failed, gone
+
+  var isActive: Bool {
+    switch self {
+    case .working, .needsAnswer, .waiting: true
+    case .idle, .done, .failed, .gone: false
+    }
+  }
 }
 
 public struct Step: Sendable, Equatable {
@@ -72,11 +79,14 @@ public struct Session: Sendable, Equatable, Identifiable {
   /// that of a folder further up.
   public var pictureOwner: PictureOwner?
   public var open: OpenTarget
+  /// The computer it runs on, or nil for this Mac. Only sessions of this Mac can be answered here.
+  public var host: String?
 
   public init(
     id: SessionID, kind: SessionKind, title: String, cwd: String, projectRoot: String,
     state: SessionState, nowDoing: String? = nil, lastCommand: String? = nil,
-    steps: StepList = StepList(), avatar: AvatarRef, pictureOwner: PictureOwner? = nil, open: OpenTarget = .none
+    steps: StepList = StepList(), avatar: AvatarRef, pictureOwner: PictureOwner? = nil, open: OpenTarget = .none,
+    host: String? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -90,6 +100,7 @@ public struct Session: Sendable, Equatable, Identifiable {
     self.avatar = avatar
     self.pictureOwner = pictureOwner
     self.open = open
+    self.host = host
   }
 }
 

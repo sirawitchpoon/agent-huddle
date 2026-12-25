@@ -66,6 +66,20 @@ import Testing
     #expect(try merge(busy, requests: [asked])[0].state == .working)
   }
 
+  /// A request comes over the socket of this Mac, so its session is here, whatever another computer lists.
+  @Test func aSessionOfThisMacWinsOverTheSameOneElsewhere() throws {
+    let list = Data(#"[{"sessionId":"s1","status":"waiting","cwd":"/there"},{"pid":7,"cwd":"/x"},{"sessionId":"b","id":"j","kind":"background","cwd":"/y"}]"#.utf8)
+    let remote = try #require(AgentEntry.parseList(list, host: "studio"))
+    let sessions = mergeSessions(
+      agents: try #require(AgentEntry.parseList(Data(#"[{"pid":7,"cwd":"/x"}]"#.utf8))), remote: remote, desktop: [:],
+      transcripts: [:], requests: [try request(tool: "Bash", input: bash)], requestCwds: [SessionID(raw: "s1"): "/here"],
+      picture: { _, _, root in (.initials(root), nil) })
+    #expect(sessions.map(\.cwd) == ["/x", "/here", "/x", "/y"])
+    #expect(sessions.map(\.host) == [nil, nil, "studio", "studio"])
+    #expect(sessions[1].state == .needsAnswer(1))
+    #expect(sessions[3].kind == .background(jobID: "j") && sessions[3].open == .none)
+  }
+
   @Test func aRequestHasARowEvenWhenTheListLacksIt() throws {
     var asked = try request(tool: "Bash", input: bash)
     #expect(try merge("[]", requests: [asked], cwds: ["s1": "/p/app"]).map(\.title) == ["app"])

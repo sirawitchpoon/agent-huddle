@@ -125,7 +125,7 @@ private struct SessionRow: View {
           if session.state.needsOwner {
             AlertLabel(session.waitingLabel(requests))
           }
-          Text(session.title.showingHiddenInProse).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+          SessionTitle(session: session)
           if let now = session.nowDoing { Text(now).foregroundStyle(Theme.secondary).lineLimit(1) }
           if !session.state.needsOwner, let progress = session.steps.progress {
             HStack(spacing: 9) {
@@ -169,7 +169,7 @@ private struct RestingRow: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 33, maximum: 33), spacing: 7)], alignment: .leading, spacing: 7) {
           ForEach(store.resting) { session in
             Button { store.route = .session(session.id) } label: { AvatarView(avatar: session.avatar, size: 33) }
-              .buttonStyle(LiftStyle()).help(session.title).accessibilityLabel(session.title)
+              .buttonStyle(LiftStyle()).help(session.titleWithHost).accessibilityLabel(session.titleWithHost)
           }
         }
       }

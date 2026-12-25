@@ -315,6 +315,7 @@ struct SettingsPage: View {
         }
         Button("บันทึก", action: save).buttonStyle(PressStyle(look: .solid, fullWidth: true)).fontWeight(.semibold)
       }
+      HostSection(store: store)
     }
     .onAppear(perform: load)
   }

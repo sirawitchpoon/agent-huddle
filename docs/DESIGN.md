@@ -1,6 +1,6 @@
 # Agent Huddle: how it works
 
-A floating macOS window that lists every Claude Code session on this Mac and answers their prompts. One `PermissionRequest` hook goes through a small program to a unix socket. The app holds the other end. Everything else is read-only.
+A floating macOS window that lists every Claude Code session on this Mac and answers their prompts. One `PermissionRequest` hook goes through a small program to a unix socket. The app holds the other end. Everything else is read-only, and so is what it shows of other computers.
 
 ```
 Claude Code ──PermissionRequest──▶ huddle-hook ──unix socket──▶ Broker ──▶ window
@@ -72,6 +72,14 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 - **Centred for the eye.** Artwork is placed by its centre of gravity and not only by its bounds, or a mark with a tail such as a J would sit too high.
 - **Saving `config.json`.** Every save starts from the file as it is on disk, so what was added by hand stays. A colour that cannot be read costs that colour and nothing else. A file that cannot be read at all is kept as `config-unreadable-<time>.json` before a new one is written.
 
+## Other computers
+
+- **Off until the owner switches one on.** The settings page offers the names that `~/.ssh/config` lists one by one, and `hosts` in `config.json` keeps the ones that are on. A name may hold only letters, digits and `._@-`, and no dash in front.
+- **Two commands over the owner's ssh, and both only read.** `HostPoller` asks for `claude agents --json --all`, and then for what was added to the transcripts of the sessions that work or wait. Only session ids and offsets are put into the second one, and both are checked. Nothing that comes back is run, and no transcript is written to disk. The first look goes back 512 KB, and one look brings at most 2 MB.
+- **Nothing waits for another computer.** Each has a task of its own: every 10 s while something works or waits there, every 30 s otherwise, and up to every 2 minutes while it does not answer. An `ssh` is killed after 10 s, and at once when the app quits. `ControlMaster=no` keeps it from leaving a shared connection behind that would hold our pipe.
+- **A stale "working" is worse than none.** The sessions go 60 s after the last reply.
+- **Showing only.** A request comes over the socket of this Mac, so everything that decides about one looks at the sessions of this Mac alone. A session that is listed here and there shows once, as the one here. Claude Desktop keeps its files for sessions over ssh on this Mac too, so they have their title and their link.
+
 ## Reasons from your own gate hook
 
 If you have a PreToolUse hook that answers `ask` with a reason, the reason is worth seeing before you allow the command. Let the hook write a log before it answers, and name the log in `~/Library/Application Support/AgentHuddle/config.json`:
@@ -95,10 +103,11 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 - Transcripts and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles or links, not the list or the answers. `huddlectl doctor` tells which source can be read.
 - A process of the same user could take the socket path while the app is closed. Such a process could also edit `settings.json`.
 - The 600 ms also pass while nobody can see the window, for example behind a locked screen. The command is still on screen when the owner comes back.
+- Sessions of other computers are only shown. A plan made more than 512 KB before the first look at one appears when Claude next writes the whole plan. Names in files that `~/.ssh/config` includes are not offered, but can be added to `hosts` by hand while the app is closed.
 
 ## Tests
 
-- `swift test`: the state machine, the parsers, the broker with the real `huddle-hook`, and real mouse events on the real window.
+- `swift test`: the state machine, the parsers, the broker with the real `huddle-hook`, other computers behind a fake `ssh`, and real mouse events on the real window.
   Its windows are nearly clear and lie behind all others, and so do those of `--render`, which also go to the last display. Somebody is working on this Mac meanwhile.
 - `node Tests/E2E/run.mjs`: the real `claude`, in its own `CLAUDE_CONFIG_DIR`, against a fake API. No login, no model, and no session of yours is touched.
 - `node --test scripts/*.test.mjs`: the two installers, on stand-in files in temporary folders.
