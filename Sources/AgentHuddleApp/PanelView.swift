@@ -23,6 +23,8 @@ struct PanelView: View {
           HStack(spacing: 7) {
             if let picture = store.snapshot.look.picture {
               AvatarView(avatar: .picture(picture), size: 22, mood: .steady)
+            } else {
+              Image(nsImage: HuddleMark.image(size: 22))
             }
             Text(store.snapshot.look.name).fontWeight(.semibold).lineLimit(1)
           }

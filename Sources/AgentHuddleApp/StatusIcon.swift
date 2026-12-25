@@ -11,6 +11,7 @@ final class StatusIcon: NSObject {
   var onMove: (() -> Void)?
   private var drawnLook: AppLook?
   private var picture: NSImage?
+  private let glyph = HuddleMark.glyph(size: 18)
 
   init(store: HuddleStore, quit: @escaping () -> Void) {
     self.store = store
@@ -44,9 +45,7 @@ final class StatusIcon: NSObject {
       button.image = picture
       button.contentTintColor = nil
     } else {
-      let symbol = NSImage(systemSymbolName: AppLook.symbol, accessibilityDescription: look.name)
-      symbol?.isTemplate = true
-      button.image = symbol
+      button.image = glyph
       button.contentTintColor = count > 0 ? Theme.alertNS : nil
     }
     button.imagePosition = count > 0 ? .imageLeading : .imageOnly

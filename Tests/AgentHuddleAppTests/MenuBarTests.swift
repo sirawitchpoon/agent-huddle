@@ -272,6 +272,31 @@ struct MenuBarTests {
     return folder
   }
 
+  /// Four cards with a gap between them, in one colour that macOS can turn into white or red.
+  @Test func theMarkInTheMenuBarIsFourCards() throws {
+    let glyph = HuddleMark.glyph(size: 18)
+    #expect(glyph.isTemplate && glyph.size == CGSize(width: 18, height: 18))
+    let pixels = try #require(NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: 90, pixelsHigh: 90, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+      isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: pixels)
+    glyph.draw(in: CGRect(x: 0, y: 0, width: 90, height: 90))
+    NSGraphicsContext.restoreGraphicsState()
+    // Counts the areas that hang together.
+    var left = Set((0..<8100).filter { (pixels.colorAt(x: $0 % 90, y: $0 / 90)?.alphaComponent ?? 0) > 0.5 })
+    var sizes: [Int] = []
+    while let start = left.popFirst() {
+      var (open, size) = ([start], 0)
+      while let at = open.popLast() {
+        size += 1
+        for next in [at - 1, at + 1, at - 90, at + 90] where left.remove(next) != nil { open.append(next) }
+      }
+      sizes.append(size)
+    }
+    #expect(sizes.count == 4 && sizes.allSatisfy { $0 > 900 }, "\(sizes)")
+  }
+
   @Test func theIconShowsTheChosenPartOfThePicture() throws {
     let folder = try temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }

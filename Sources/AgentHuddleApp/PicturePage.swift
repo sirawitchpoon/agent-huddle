@@ -328,9 +328,7 @@ struct SettingsPage: View {
       .onSubmit(save)
       .accessibilityLabel("ชื่อแอป")
     PictureEditor(picture: $app, store: store) {
-      Image(systemName: AppLook.symbol).font(.system(size: 40))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 27, style: .continuous))
+      Image(nsImage: HuddleMark.image(size: PictureEditor<EmptyView>.box))
     }
     .id(Target.app)
     note("ใช้บน menu bar ในหน้าต่าง และเป็นไอคอนใน Finder ส่วนชื่อไฟล์ใน Finder จะเปลี่ยนตอนติดตั้งรอบถัดไป")
@@ -369,9 +367,4 @@ struct SettingsPage: View {
       store.route = .home
     }
   }
-}
-
-extension AppLook {
-  /// The menu bar icon until the owner picks a picture.
-  static let symbol = "person.3.fill"
 }
