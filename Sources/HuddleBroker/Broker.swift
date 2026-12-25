@@ -1,0 +1,359 @@
+import Foundation
+import HuddleCore
+
+/// Holds every open request and the session list. The app calls `start()` once and `stop()` before it quits.
+public actor Broker: HuddleBroker {
+  public struct Options: Sendable {
+    /// How long a new request refuses answers, so a click meant for something else cannot approve it.
+    public var armDelay: TimeInterval = 0.5
+    /// A little under the hook's own 3590 s, so the broker lets go first and never answers a hook that has left.
+    public var deadline: TimeInterval = 3570
+    /// Claude writes the tool call to its transcript up to about 0.1 s after it starts the hook.
+    public var matchGrace: TimeInterval = 4
+    /// How long a closed request stays in the snapshot.
+    public var closedRetention: TimeInterval = 60
+    public var busyPoll: TimeInterval = 10
+    public var idlePoll: TimeInterval = 30
+    public init() {}
+  }
+
+  private struct Entry {
+    var request: PendingRequest
+    let hook: HookInput
+    let arrivedAt: Date
+    /// False until a prompt that a person can see is known to exist. Until then nothing is shown.
+    var placed = false
+    var missedWaits = 0
+    var closedAt: Date?
+    /// The card appears a little before the hook reaches us. Results older than this belong to an earlier, equal call.
+    var since: Date { arrivedAt.addingTimeInterval(-0.5) }
+  }
+
+  private let paths: Paths
+  private let options: Options
+  private let server: HookSocketServer
+  private let poller: AgentsPoller
+  private let desktopIndex: DesktopSessionIndex
+  private let tailer: TranscriptTailer
+  private let gate: GateLog?
+  private var avatars: AvatarStore
+
+  private var entries: [RequestID: Entry] = [:]
+  private var agents: [AgentEntry] = []
+  private var desktop: [SessionID: DesktopEntry] = [:]
+  private var transcripts: [SessionID: TranscriptState] = [:]
+  private var snapshot = Snapshot.empty
+  private var listeners: [UUID: AsyncStream<Snapshot>.Continuation] = [:]
+  private var tasks: [Task<Void, Never>] = []
+  private var nextPoll = Date.distantPast
+  private var pollsStarted = 0
+  private var lastPollApplied = 0
+  /// When the last prompt of a session was answered. A list read before that still calls the session waiting.
+  private var answeredAt: [SessionID: Date] = [:]
+
+  public init(paths: Paths = Paths(), options: Options = Options()) {
+    self.paths = paths
+    self.options = options
+    server = HookSocketServer(path: paths.socket.path)
+    poller = AgentsPoller(paths: paths)
+    desktopIndex = DesktopSessionIndex(folder: paths.desktopSessions)
+    tailer = TranscriptTailer(claudeConfig: paths.claudeConfig)
+    avatars = AvatarStore(paths: paths)
+    gate = avatars.config.gateLog.map(GateLog.init)
+    snapshot = Snapshot(look: avatars.look)
+  }
+
+  // MARK: Life cycle
+
+  /// Opens the socket and starts watching. Throws `SocketError.alreadyRunning` when another copy is open.
+  public func start() async throws {
+    guard tasks.isEmpty else { return }
+    try createPrivateFolder(paths.socket.deletingLastPathComponent())
+    try server.start()
+    tasks = [
+      Task { [events = server.events] in
+        for await event in events { self.handle(event) }
+      },
+      Task {
+        while !Task.isCancelled {
+          await self.tick()
+          try? await Task.sleep(for: .seconds(1))
+        }
+      },
+    ]
+  }
+
+  /// Lets go of every open request, so Claude's own prompts stay in charge, and removes the socket.
+  public func stop() async {
+    for id in entries.keys { apply(.brokerStopping, to: id) }
+    server.stop()
+    tasks.forEach { $0.cancel() }
+    tasks = []
+    publish()
+    listeners.values.forEach { $0.finish() }
+    listeners = [:]
+  }
+
+  /// One look at the sessions without opening the socket.
+  public func list() async -> [Session] {
+    await poll()
+    await readTranscripts()
+    publish()
+    return snapshot.sessions
+  }
+
+  /// How well each source can be read. Counts only: the sources hold private work.
+  public struct Diagnosis: Sendable {
+    /// Nil when `claude agents --json` gave nothing usable.
+    public let sessions: Int?
+    public let desktopFiles, desktopMatches, transcripts, transcriptsWithCalls: Int
+    public let brokerRunning: Bool
+    /// Nil without a gate log in the settings, false when it cannot be read.
+    public let gateLogReadable: Bool?
+  }
+
+  public func diagnose() async -> Diagnosis {
+    let listed = await poller.poll()
+    let ids = (listed ?? []).map(\.id)
+    let states = await tailer.read(ids)
+    return Diagnosis(
+      sessions: listed?.count, desktopFiles: await desktopIndex.fileCount(),
+      desktopMatches: await desktopIndex.find(Set(ids)).count, transcripts: states.count,
+      transcriptsWithCalls: states.values.count { $0.hasToolCalls }, brokerRunning: connectsTo(paths.socket.path),
+      gateLogReadable: gate.map { FileManager.default.isReadableFile(atPath: $0.file.path) })
+  }
+
+  // MARK: HuddleBroker
+
+  public nonisolated func snapshots() -> AsyncStream<Snapshot> {
+    let (stream, continuation) = AsyncStream<Snapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let key = UUID()
+    continuation.onTermination = { _ in Task { await self.removeListener(key) } }
+    Task { await self.addListener(key, continuation) }
+    return stream
+  }
+
+  public func answer(_ id: RequestID, _ decision: Decision, seenDigest: String) async -> AnswerResult {
+    guard let entry = entries[id], entry.placed else { return .notAnswerable }
+    // Claude's own prompt may have been answered a moment ago. Look once more before writing.
+    if entry.request.phase == .open { await readTranscript(for: id) }
+    let result = apply(.answer(decision, digest: seenDigest), to: id) ?? .notAnswerable
+    publish()
+    return result
+  }
+
+  public func dismiss(_ id: RequestID) async {
+    apply(.dismiss, to: id)
+    publish()
+  }
+
+  public func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) async throws {
+    try avatars.set(image, crop: crop, forFolder: folder)
+    publish()
+  }
+
+  public func setLook(_ look: AppLook) async throws {
+    try avatars.set(look)
+    publish()
+  }
+
+  // MARK: Requests
+
+  private func handle(_ event: HookSocketServer.Event) {
+    switch event {
+    case .closed(let id):
+      apply(.peerClosed, to: id)
+      publish()
+    case .request(let id, let data):
+      guard let hook = HookCodec.decode(data) else { return server.close(id) }
+      let now = Date()
+      let warning = gate?.reason(for: hook, at: now)
+      entries[id] = Entry(
+        request: HookCodec.request(from: hook, id: id, receivedAt: now, warning: warning), hook: hook, arrivedAt: now)
+      Task { await place(id) }
+    }
+  }
+
+  /// Shows the request if a person is being asked, and lets go of it otherwise. An unattended `claude -p` run is
+  /// denied by Claude itself as soon as the hook leaves, and would hang for an hour if the hook stayed.
+  private func place(_ id: RequestID) async {
+    guard let session = entries[id]?.hook.session else { return }
+    // A Desktop session nearly always has a card, so its request shows at once and is checked while it is on screen.
+    let known = desktop[session] != nil
+    if known { await show(id) }
+
+    var attended = await isAttended(session)
+    // Claude's status can trail the hook, more so on a busy Mac. The last look has to end before the hook's patience.
+    // The first look can be what finds the Desktop file, so this asks again each time.
+    let firstLook = Date()
+    while !attended && Date().timeIntervalSince(firstLook) < (desktop[session] != nil ? 3 : 1) {
+      try? await Task.sleep(for: .seconds(0.7))
+      attended = await isAttended(session)
+    }
+    if attended {
+      server.hold(id)
+      if entries[id]?.placed == false { await show(id) }
+    } else {
+      apply(.unattended, to: id)
+    }
+    publish()
+  }
+
+  private func show(_ id: RequestID) async {
+    guard var entry = entries[id], !entry.request.phase.isClosed else { return }
+    entry.placed = true
+    entry.request.receivedAt = Date()
+    entries[id] = entry
+    await readTranscript(for: id)
+    publish()
+  }
+
+  private func isAttended(_ session: SessionID) async -> Bool {
+    let listed = await poll()
+    if listed, let agent = agents.first(where: { $0.id == session }) {
+      return agent.jobID != nil || agent.status == "waiting"
+    }
+    return desktop[session] != nil
+  }
+
+  /// The only place that changes a request or writes to a hook.
+  @discardableResult
+  private func apply(_ event: RequestEvent, to id: RequestID) -> AnswerResult? {
+    guard var entry = entries[id] else { return nil }
+    let (request, effect, result) = step(entry.request, event, now: Date(), armDelay: options.armDelay)
+    entry.request = request
+    if request.phase.isClosed && entry.closedAt == nil {
+      entry.closedAt = Date()
+      switch request.phase {
+      case .sent, .resolvedElsewhere:
+        answeredAt[request.session] = Date()
+        // Look again soon, so the session does not stay marked as waiting.
+        nextPoll = min(nextPoll, Date().addingTimeInterval(settling))
+      default: break
+      }
+    }
+    entries[id] = entry
+    switch effect {
+    case .none:
+      return result
+    case .close:
+      server.close(id)
+      return result
+    case .write(let bytes):
+      return apply(server.reply(id, bytes) ? .writeOK : .writeFailed, to: id) ?? result
+    }
+  }
+
+  // MARK: Watching
+
+  /// How long Claude may take to report that it went on after an answer.
+  private let settling: TimeInterval = 1
+
+  private func tick() async {
+    let now = Date()
+    if now >= nextPoll {
+      await poll(scheduled: true)
+      let busy = agents.contains { $0.status == "busy" } || entries.values.contains { !$0.request.phase.isClosed }
+      // A list that keeps failing must not keep us in this fast rhythm.
+      let justAnswered = answeredAt.values.contains { now.timeIntervalSince($0) < 3 * settling }
+      nextPoll = now.addingTimeInterval(justAnswered ? settling : busy ? options.busyPoll : options.idlePoll)
+    }
+    await readTranscripts()
+    for (id, entry) in entries {
+      if let closedAt = entry.closedAt {
+        if Date().timeIntervalSince(closedAt) > options.closedRetention { entries[id] = nil }
+      } else if Date().timeIntervalSince(entry.arrivedAt) > options.deadline {
+        apply(.deadline, to: id)
+      }
+    }
+    publish()
+  }
+
+  /// False when `claude agents` gave nothing usable, in which case the last list stays.
+  @discardableResult
+  private func poll(scheduled: Bool = false) async -> Bool {
+    pollsStarted += 1
+    let number = pollsStarted
+    let startedAt = Date()
+    let listed = await poller.poll()
+    let asking = entries.values.filter { !$0.request.phase.isClosed }.map(\.hook.session)
+    let files = await desktopIndex.find(Set((listed ?? agents).map(\.id) + asking))
+    // Polls can overlap when requests arrive, and an older answer must not replace a newer one.
+    guard number > lastPollApplied else { return listed != nil }
+    lastPollApplied = number
+    desktop = files
+    guard let listed else { return false }
+    agents = listed
+    answeredAt = answeredAt.filter { startedAt.timeIntervalSince($0.value) < settling }
+
+    for (id, entry) in entries where entry.placed && entry.arrivedAt < startedAt {
+      guard let agent = agents.first(where: { $0.id == entry.hook.session }) else { continue }
+      if agent.jobID != nil && scheduled {
+        entries[id]?.missedWaits = agent.status == "waiting" ? 0 : entry.missedWaits + 1
+        if entry.missedWaits >= 1 && agent.status != "waiting" { apply(.notWaiting, to: id) }
+      }
+      // Inside the grace period the transcript may just not show the call yet.
+      let unknown = entry.request.matchedToolUseID == nil && startedAt.timeIntervalSince(entry.arrivedAt) > options.matchGrace
+      if unknown && agent.status == "idle" { apply(.turnEnded, to: id) }
+    }
+    return true
+  }
+
+  private func readTranscripts() async {
+    transcripts = await tailer.read(agents.map(\.id))
+    for (id, entry) in entries where !entry.request.phase.isClosed { await readTranscript(for: id) }
+  }
+
+  /// Finds the tool call this request is about, and sees whether Claude's own prompt has settled it.
+  private func readTranscript(for id: RequestID) async {
+    guard let hook = entries[id]?.hook, let file = transcriptFile(hook), let state = await tailer.read(file),
+      let entry = entries[id], !entry.request.phase.isClosed
+    else { return }
+
+    if entry.request.matchedToolUseID == nil {
+      let taken = Set(entries.values.compactMap(\.request.matchedToolUseID))
+      let late = Date().timeIntervalSince(entry.arrivedAt) > options.matchGrace
+      func call(byNameOnly: Bool) -> String? {
+        state.call(
+          tool: hook.toolName, input: hook.inputJSON, since: entry.since, excluding: taken, byNameOnly: byNameOnly)
+      }
+      if let match = call(byNameOnly: false) ?? (late ? call(byNameOnly: true) : nil) {
+        apply(.matched(toolUseID: match), to: id)
+      } else if late && state.hasToolCalls && entry.request.phase == .open {
+        apply(.unmatched, to: id)
+      }
+    }
+    if let call = entries[id]?.request.matchedToolUseID, let ran = state.outcome(of: call, since: entry.since) {
+      apply(.transcriptResult(toolUseID: call, ran: ran), to: id)
+    }
+  }
+
+  /// A subagent has a transcript of its own next to its parent's.
+  private func transcriptFile(_ hook: HookInput) -> URL? {
+    guard let path = hook.transcriptPath else { return nil }
+    let parent = URL(filePath: path)
+    guard let agent = hook.agentID else { return parent }
+    return parent.deletingPathExtension().appending(path: "subagents/agent-\(agent).jsonl")
+  }
+
+  // MARK: Snapshots
+
+  private func publish() {
+    let requests = entries.values.filter(\.placed).map(\.request).sorted { $0.receivedAt < $1.receivedAt }
+    let cwds = Dictionary(entries.values.map { ($0.hook.session, $0.hook.cwd) }, uniquingKeysWith: { first, _ in first })
+    let sessions = mergeSessions(
+      agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, desktop: desktop, transcripts: transcripts, requests: requests, requestCwds: cwds,
+      avatar: avatars.avatar)
+    let look = avatars.look
+    if sessions == snapshot.sessions && requests == snapshot.requests && look == snapshot.look { return }
+    snapshot = Snapshot(revision: snapshot.revision + 1, sessions: sessions, requests: requests, look: look)
+    listeners.values.forEach { $0.yield(snapshot) }
+  }
+
+  private func addListener(_ key: UUID, _ continuation: AsyncStream<Snapshot>.Continuation) {
+    listeners[key] = continuation
+    continuation.yield(snapshot)
+  }
+
+  private func removeListener(_ key: UUID) { listeners[key] = nil }
+}

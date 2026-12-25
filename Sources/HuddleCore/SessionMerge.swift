@@ -1,0 +1,120 @@
+import Foundation
+
+/// One entry of `claude agents --json`.
+public struct AgentEntry: Sendable, Equatable {
+  public let id: SessionID
+  /// Set for background sessions only.
+  public let jobID: String?
+  public let cwd: String
+  public let name: String?
+  /// `busy`, `waiting` or `idle` while the process is alive.
+  public let status: String?
+  /// `working`, `blocked`, `done`, `failed` or `stopped`, for background sessions.
+  public let state: String?
+  public let waitingFor: String?
+
+  /// The same session just after its prompt was answered, for a list that was read before the answer.
+  public var resumed: AgentEntry {
+    guard status == "waiting" || state == "blocked" else { return self }
+    return AgentEntry(
+      id: id, jobID: jobID, cwd: cwd, name: name, status: "busy", state: jobID == nil ? state : "working",
+      waitingFor: nil)
+  }
+
+  /// Nil when the output is not a JSON array, which means the poll failed. An empty list is a real answer.
+  public static func parseList(_ data: Data) -> [AgentEntry]? {
+    guard let rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+    return rows.compactMap { $0 as? JSONObject }.compactMap { row in
+      guard let id = row.string("sessionId") ?? (row["pid"] as? Int).map({ "pid-\($0)" }) else { return nil }
+      return AgentEntry(
+        id: SessionID(raw: id), jobID: row.string("kind") == "background" ? row.string("id") : nil,
+        cwd: row.string("cwd") ?? "", name: row.string("name"), status: row.string("status"),
+        state: row.string("state"), waitingFor: row.string("waitingFor"))
+    }
+  }
+}
+
+/// The parts of a Claude Desktop session file that the widget uses.
+public struct DesktopEntry: Sendable, Equatable {
+  public let localID: String
+  public let session: SessionID
+  public let title: String?
+  public let originCwd: String?
+
+  public static func parse(_ data: Data) -> DesktopEntry? {
+    guard let file = parseObject(data), let local = file.string("sessionId"),
+      let session = file.string("cliSessionId")
+    else { return nil }
+    return DesktopEntry(
+      localID: local, session: SessionID(raw: session), title: file.string("title"),
+      originCwd: file.string("originCwd"))
+  }
+
+  /// Desktop accepts this link for `local_` ids only and then shows that session.
+  var link: URL? {
+    guard localID.wholeMatch(of: /local_[A-Za-z0-9-]{1,64}/) != nil else { return nil }
+    return URL(string: "claude://claude.ai/epitaxy/\(localID)")
+  }
+}
+
+/// Joins the sources into rows, in the order Claude lists them. `requestCwds` gives a session that asks something
+/// a row even when Claude's list is missing it.
+public func mergeSessions(
+  agents: [AgentEntry], desktop: [SessionID: DesktopEntry], transcripts: [SessionID: TranscriptState],
+  requests: [PendingRequest], requestCwds: [SessionID: String], avatar: (_ projectRoot: String) -> AvatarRef
+) -> [Session] {
+  let openCounts = Dictionary(grouping: requests.filter { $0.phase == .open }, by: \.session).mapValues(\.count)
+  var seen: Set<SessionID> = []
+
+  func row(_ id: SessionID, cwd: String, name: String?, agent: AgentEntry?) -> Session? {
+    guard seen.insert(id).inserted else { return nil }
+    let file = desktop[id]
+    let transcript = transcripts[id] ?? TranscriptState()
+    let root = projectRoot(of: file?.originCwd ?? cwd)
+    let state = openCounts[id].map { .needsAnswer($0) } ?? agent.map(state(of:)) ?? .gone
+    let active = switch state {
+    case .working, .needsAnswer, .waiting: true
+    case .idle, .done, .failed, .gone: false
+    }
+    let steps = active ? transcript.steps : transcript.steps.finishedWhenIdle
+    let current = steps.steps.first { $0.status == .inProgress }?.text ?? transcript.lastAction
+
+    let kind: SessionKind
+    let open: OpenTarget
+    if let file {
+      kind = .desktop(localID: file.localID)
+      open = file.link.map { .deepLink($0) } ?? .none
+    } else if let job = agent?.jobID {
+      kind = .background(jobID: job)
+      open = .terminalAttach(jobID: job)
+    } else {
+      kind = .terminal
+      open = .none
+    }
+    let folder = (root as NSString).lastPathComponent
+    let title = [file?.title, name, folder].compactMap(\.self).first { !$0.isEmpty } ?? id.raw
+    return Session(
+      id: id, kind: kind, title: title, cwd: cwd, projectRoot: root, state: state,
+      nowDoing: active ? current : nil, lastCommand: transcript.lastCommand, steps: steps,
+      avatar: avatar(root), open: open)
+  }
+
+  let listed = agents.compactMap { row($0.id, cwd: $0.cwd, name: $0.name, agent: $0) }
+  let unlisted = requests.filter { !$0.phase.isClosed }.compactMap { request in
+    row(request.session, cwd: requestCwds[request.session] ?? "", name: nil, agent: nil)
+  }
+  return listed + unlisted
+}
+
+private func state(of agent: AgentEntry) -> SessionState {
+  switch (agent.status, agent.state) {
+  case ("waiting", _): .waiting(agent.waitingFor ?? "input needed")
+  case ("busy", _): .working
+  case (_, "working"): .working
+  case (_, "blocked"): .waiting(agent.waitingFor ?? "input needed")
+  case (_, "done"): .done
+  case (_, "failed"): .failed
+  case (_, "stopped"): .gone
+  default: .idle
+  }
+}

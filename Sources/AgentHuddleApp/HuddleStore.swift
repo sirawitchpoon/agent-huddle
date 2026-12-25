@@ -1,0 +1,195 @@
+import AppKit
+import HuddleCore
+import Observation
+import SwiftUI
+
+/// Everything the views read. The broker owns the truth; this holds the latest snapshot plus what is on screen.
+@MainActor @Observable
+final class HuddleStore {
+  /// `hidden` lives in the menu bar: only the icon shows, and the panel hangs under it while `barOpen` is true.
+  enum Mode: String { case panel, strip, hidden }
+
+  /// What the panel body, or the card under the strip, is showing.
+  enum Route: Equatable {
+    case home
+    case session(SessionID)
+    case picture(SessionID)
+    /// The name and picture of the app itself.
+    case look
+  }
+
+  private(set) var snapshot = Snapshot.empty
+  private(set) var notice: String?
+  var route = Route.home {
+    didSet { if route != oldValue, route == .look || oldValue == .look { onChange?() } }
+  }
+  /// Top left corner of the window. A request locks its buttons again when this moves.
+  var windowTop = CGPoint.zero
+  /// Height the window may use on the display it is on.
+  var roomHeight: CGFloat = 700
+  /// The owner closed the card under the strip; stays closed until a new request arrives.
+  var stripCollapsed = false
+  private(set) var barOpen = false
+
+  var mode: Mode {
+    didSet {
+      guard mode != oldValue else { return }
+      UserDefaults.standard.set(mode.rawValue, forKey: "mode")
+      barOpen = false
+      route = .home
+      onChange?()
+    }
+  }
+
+  var showsWindow: Bool { mode != .hidden || barOpen }
+
+  @ObservationIgnored var onChange: (() -> Void)?
+  @ObservationIgnored private let broker: any HuddleBroker
+  @ObservationIgnored private var noticeTask: Task<Void, Never>?
+
+  init(broker: any HuddleBroker) {
+    self.broker = broker
+    mode = UserDefaults.standard.string(forKey: "mode").flatMap(Mode.init) ?? .panel
+  }
+
+  func follow() async {
+    for await next in broker.snapshots() { apply(next) }
+  }
+
+  func apply(_ next: Snapshot) {
+    let known = Set(snapshot.requests.map(\.id))
+    if next.requests.contains(where: { !known.contains($0.id) && !$0.phase.isClosed }) { stripCollapsed = false }
+    snapshot = next
+    if let id = routeSession, !next.sessions.contains(where: { $0.id == id }) { route = .home }
+    onChange?()
+  }
+
+  // MARK: Groups
+
+  var waiting: [Session] {
+    snapshot.sessions.filter(\.state.needsOwner).sorted { firstArrival($0) < firstArrival($1) }
+  }
+  var working: [Session] { snapshot.sessions.filter { $0.state == .working } }
+  var resting: [Session] {
+    snapshot.sessions.filter { !$0.state.needsOwner && $0.state != .working && $0.state != .gone }
+  }
+
+  func session(_ id: SessionID) -> Session? { snapshot.sessions.first { $0.id == id } }
+
+  /// Oldest first, so a new request never replaces the one being read.
+  func requests(of session: Session) -> [PendingRequest] {
+    snapshot.requests.filter { $0.session == session.id && !$0.phase.isClosed }.sorted { $0.receivedAt < $1.receivedAt }
+  }
+
+  private var routeSession: SessionID? {
+    switch route {
+    case .home, .look: nil
+    case .session(let id), .picture(let id): id
+    }
+  }
+
+  private func firstArrival(_ session: Session) -> Date {
+    requests(of: session).first?.receivedAt ?? .distantFuture
+  }
+
+  // MARK: Actions
+
+  /// A click on the menu bar icon: a floating window goes up into the bar, and from there the panel opens and closes.
+  func iconClicked() {
+    if mode == .hidden { setBarOpen(!barOpen) } else { mode = .hidden }
+  }
+
+  func setBarOpen(_ open: Bool) {
+    guard mode == .hidden, open != barOpen else { return }
+    barOpen = open
+    route = .home
+    onChange?()
+  }
+
+  /// A click elsewhere closes the panel under the icon, except while a picture is being chosen: dragging a file here
+  /// starts with a click in Finder.
+  func clickedElsewhere() {
+    switch route {
+    case .picture, .look: break
+    case .home, .session: setBarOpen(false)
+    }
+  }
+
+  func editLook() {
+    setBarOpen(true)
+    route = .look
+  }
+
+  func answer(_ request: PendingRequest, _ decision: Decision) {
+    Task {
+      switch await broker.answer(request.id, decision, seenDigest: request.digest) {
+      case .sent: route = .home
+      case .alreadyClosed: say("ตอบไปแล้วใน Claude")
+      case .digestMismatch, .notAnswerable: say("คำขอนี้เปลี่ยนไปแล้ว ให้ตอบใน Claude")
+      case .tooSoon: say("เพิ่งขึ้นมา อ่านก่อนแล้วกดอีกครั้ง")
+      }
+    }
+  }
+
+  func dismiss(_ request: PendingRequest) {
+    Task { await broker.dismiss(request.id) }
+  }
+
+  func setPicture(_ image: URL?, crop: AvatarCrop = AvatarCrop(), folder: String?) async {
+    do { try await broker.setAvatar(image, crop: crop, forFolder: folder) } catch {
+      say("ใช้ไฟล์นี้เป็นรูปไม่ได้")
+    }
+  }
+
+  /// False when the picture could not be used, so the page can stay open with the name still in it.
+  func setLook(_ look: AppLook) async -> Bool {
+    do { try await broker.setLook(look) } catch {
+      say("ใช้ไฟล์นี้เป็นรูปไม่ได้")
+      return false
+    }
+    return true
+  }
+
+  func open(_ session: Session) {
+    if SessionOpener.open(session.open) { setBarOpen(false) } else { say("เปิดห้องนี้จากที่นี่ไม่ได้") }
+  }
+
+  private func say(_ text: String) {
+    notice = text
+    noticeTask?.cancel()
+    noticeTask = Task {
+      try? await Task.sleep(for: .seconds(4))
+      if !Task.isCancelled { notice = nil }
+    }
+  }
+}
+
+extension SessionState {
+  var needsOwner: Bool {
+    switch self {
+    case .needsAnswer, .waiting: true
+    default: false
+    }
+  }
+}
+
+enum SessionOpener {
+  @MainActor static func open(_ target: OpenTarget) -> Bool {
+    switch target {
+    case .deepLink(let url):
+      return NSWorkspace.shared.open(url)
+    case .terminalAttach(let jobID):
+      // The id goes into a shell script, so anything but a plain id is refused.
+      guard jobID.wholeMatch(of: /[A-Za-z0-9-]{1,64}/) != nil else { return false }
+      let script = FileManager.default.temporaryDirectory.appending(path: "huddle-attach-\(jobID).command")
+      let body = "#!/bin/zsh -l\nrm -f \"$0\"\nexec claude attach \(jobID)\n"
+      do {
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+      } catch { return false }
+      return NSWorkspace.shared.open(script)
+    case .none:
+      return false
+    }
+  }
+}

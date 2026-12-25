@@ -1,0 +1,129 @@
+import Foundation
+import HuddleBroker
+import HuddleCore
+
+let usage = """
+  huddlectl serve          run the broker without the app. Prints one JSON line per change, reads commands from stdin:
+                             allow <id> <digest>
+                             deny <id> <digest> [message]
+                             answer <id> <digest> {"Question text": ["Label"]}
+                             dismiss <id>
+                             quit
+  huddlectl serve --list   print the sessions once and exit
+  huddlectl doctor         say which sources can be read, in counts only
+  """
+
+setvbuf(stdout, nil, _IOLBF, 0)
+switch Array(CommandLine.arguments.dropFirst()) {
+case ["serve"]: await serve()
+case ["serve", "--list"]: await list()
+case ["doctor"]: await doctor()
+default:
+  print(usage)
+  exit(2)
+}
+
+func serve() async {
+  let broker = Broker()
+  do { try await broker.start() } catch {
+    printJSON(["type": "error", "error": "\(error)"])
+    exit(1)
+  }
+  let snapshots = broker.snapshots()
+  Task { for await snapshot in snapshots { printJSON(describe(snapshot)) } }
+  printJSON(["type": "ready", "socket": Paths().socket.path])
+
+  // stdin is read on its own thread, because readLine blocks.
+  let lines = AsyncStream<String> { continuation in
+    Thread.detachNewThread {
+      while let line = readLine() { continuation.yield(line) }
+      continuation.finish()
+    }
+  }
+  for await line in lines {
+    if line == "quit" { break }
+    await run(line, on: broker)
+  }
+  await broker.stop()
+}
+
+func run(_ line: String, on broker: Broker) async {
+  let words = line.split(separator: " ", maxSplits: 3).map(String.init)
+  guard words.count >= 2, let uuid = UUID(uuidString: words[1]) else {
+    return printJSON(["type": "error", "error": "cannot read: \(line)"])
+  }
+  let id = RequestID(raw: uuid)
+  if words[0] == "dismiss" { return await broker.dismiss(id) }
+
+  let rest = words.count > 3 ? words[3] : nil
+  let decision: Decision? = switch words[0] {
+  case "allow": .allow
+  case "deny": .deny(message: rest)
+  case "answer":
+    rest.flatMap { try? JSONDecoder().decode([String: [String]].self, from: Data($0.utf8)) }.map { .answers($0) }
+  default: nil
+  }
+  guard let decision, words.count >= 3 else {
+    return printJSON(["type": "error", "error": "cannot read: \(line)"])
+  }
+  let result = await broker.answer(id, decision, seenDigest: words[2])
+  printJSON(["type": "answer", "id": words[1], "result": "\(result)"])
+}
+
+func list() async {
+  let sessions = await Broker().list()
+  for session in sessions {
+    let progress = session.steps.progress.map { "\($0.done)/\($0.total)" } ?? "-"
+    print("\(session.state)\t\(progress)\t\(session.title)\t\(session.projectRoot)\t\(describe(session.open))")
+  }
+  let linked = sessions.count { if case .deepLink = $0.open { true } else { false } }
+  print("\(sessions.count) sessions, \(linked) with a Desktop title and link")
+}
+
+func doctor() async {
+  let paths = Paths()
+  let report = await Broker(paths: paths).diagnose()
+  print("claude command          \(paths.claude?.path ?? "not found")")
+  print("claude agents --json    \(report.sessions.map { "\($0) sessions" } ?? "cannot be read")")
+  print("Desktop session files   \(report.desktopFiles) files, \(report.desktopMatches) match a listed session")
+  print("transcripts             \(report.transcripts) found, \(report.transcriptsWithCalls) with tool calls that can be read")
+  print("broker                  \(report.brokerRunning ? "running" : "not running")")
+  let hook = paths.support.appending(path: "bin/huddle-hook").path
+  print("gate log                \(report.gateLogReadable.map { $0 ? "readable" : "cannot be read" } ?? "not set")")
+  print("hook program            \(FileManager.default.isExecutableFile(atPath: hook) ? "installed" : "not installed")")
+}
+
+// MARK: JSON output
+
+func describe(_ snapshot: Snapshot) -> [String: Any] {
+  [
+    "type": "snapshot", "revision": snapshot.revision,
+    "sessions": snapshot.sessions.map { session in
+      [
+        "id": session.id.raw, "kind": "\(session.kind)", "title": session.title, "projectRoot": session.projectRoot,
+        "state": "\(session.state)", "nowDoing": session.nowDoing ?? "", "lastCommand": session.lastCommand ?? "",
+        "steps": session.steps.steps.map { "\($0.status) \($0.text)" }, "open": describe(session.open),
+      ] as [String: Any]
+    },
+    "requests": snapshot.requests.map { request in
+      [
+        "id": request.id.raw.uuidString, "session": request.session.raw, "agentType": request.agentType ?? "",
+        "tool": request.toolName, "summary": request.summary ?? "", "fullText": request.fullText,
+        "digest": request.digest, "phase": "\(request.phase)", "matched": request.matchedToolUseID != nil,
+      ] as [String: Any]
+    },
+  ]
+}
+
+func describe(_ target: OpenTarget) -> String {
+  switch target {
+  case .deepLink(let url): url.absoluteString
+  case .terminalAttach(let job): "claude attach \(job)"
+  case .none: ""
+  }
+}
+
+func printJSON(_ object: [String: Any]) {
+  let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+  print(String(decoding: data, as: UTF8.self))
+}

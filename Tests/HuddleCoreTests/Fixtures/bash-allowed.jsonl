@@ -1,0 +1,11 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-25T01:19:15.927Z","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1","content":"SCRIPT:bash touch /tmp/demo/z; sleep 1"}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-12-25T01:19:15.927Z","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
+{"isSidechain":false,"type":"user","message":{"role":"user","content":"SCRIPT:bash touch /tmp/demo/z; sleep 1"},"timestamp":"2026-12-25T01:19:15.940Z","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
+{"type":"api-request","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1","message":{"content":[{"type":"tool_use","id":"not-a-call","name":"Bash","input":{}}]}}
+{"isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_au0c54gkdmu","name":"Bash","input":{"command":"touch /tmp/demo/z; sleep 1","description":"scripted"}}]},"type":"assistant","timestamp":"2026-12-25T01:19:15.959Z","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
+{"type":"last-prompt","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
+{"type":"call-started","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1","timestamp":"2026-12-25T01:19:17.486Z","toolUseId":"toolu_au0c54gkdmu","name":"Bash","input":{"command":"touch /tmp/demo/z; sleep 1","description":"scripted"}}
+{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_au0c54gkdmu","type":"tool_result","content":"(Bash completed with no output)","is_error":false}]},"timestamp":"2026-12-25T01:19:18.611Z","toolUseResult":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false},"sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
+{"type":"api-request","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1","message":{"content":[{"type":"tool_use","id":"not-a-call","name":"Bash","input":{}}]}}
+{"isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"RESULT (Bash completed with no output)"}]},"type":"assistant","timestamp":"2026-12-25T01:19:18.619Z","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
+{"type":"last-prompt","sessionId":"804a2428-8d02-4c4c-bdb4-8083f80321e1"}
