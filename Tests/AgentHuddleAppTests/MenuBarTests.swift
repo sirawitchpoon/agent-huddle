@@ -72,6 +72,105 @@ struct MenuBarTests {
     #expect(!controller.window.isVisible)
   }
 
+  /// The real window, on a display that is played by the two halves of the one we have.
+  @MainActor private final class Halves {
+    let left: Display, right: Display
+    let store = HuddleStore(broker: RecordingBroker([.bash("one", "make build")]))
+    var connected: [Display]
+    private(set) var controller: WindowController!
+    private var following: Task<Void, Never>?
+
+    init(mode: HuddleStore.Mode = .strip) async throws {
+      let whole = try #require(NSScreen.main).visibleFrame
+      let (one, two) = whole.divided(atDistance: whole.width / 2, from: .minXEdge)
+      left = Display(id: "left", name: "Left", frame: one, area: one)
+      right = Display(id: "right", name: "Right", frame: two, area: two)
+      connected = [left, right]
+      Self.forget()
+      store.displayLock = nil
+      store.mode = mode
+      controller = WindowController(store: store, displays: { [unowned self] in connected }) { nil }
+      controller.window.keepOutOfTheWay()
+      store.onChange = { [weak self] in self?.controller.refresh() }
+      following = Task { [store] in await store.follow() }
+      controller.refresh()
+      try await Task.sleep(for: .seconds(0.4))
+    }
+
+    isolated deinit {
+      following?.cancel()
+      controller.window.orderOut(nil)
+      store.displayLock = nil
+      Self.forget()
+    }
+
+    /// Places that an earlier test left behind.
+    private static func forget() {
+      for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("anchor.") {
+        UserDefaults.standard.removeObject(forKey: key)
+      }
+    }
+
+    var middle: CGPoint { CGPoint(x: controller.window.frame.midX, y: controller.window.frame.maxY - 20) }
+    func lock(_ display: Display?) { store.displayLock = display.map { DisplayLock(id: $0.id, name: $0.name) } }
+    func move(x: CGFloat, y: CGFloat = 0) async throws {
+      let old = controller.window.frame.origin
+      controller.window.setFrameOrigin(CGPoint(x: old.x + x, y: old.y + y))
+      try await Task.sleep(for: .seconds(0.3))
+    }
+  }
+
+  @Test(arguments: [HuddleStore.Mode.strip, .panel]) func aLockedWindowStaysOnItsDisplay(mode: HuddleStore.Mode) async throws {
+    let halves = try await Halves(mode: mode)
+    halves.lock(halves.left)
+    #expect(halves.left.frame.contains(halves.middle))
+    halves.lock(halves.right)
+    #expect(halves.right.frame.contains(halves.middle))
+    // Dragged away, it comes back.
+    try await halves.move(x: -halves.left.frame.width)
+    #expect(halves.right.frame.contains(halves.middle))
+    // Free again, it goes where it is put.
+    halves.lock(nil)
+    try await halves.move(x: halves.left.frame.midX - halves.middle.x)
+    #expect(halves.left.frame.contains(halves.middle))
+  }
+
+  @Test func aLockedWindowRemembersItsPlaceOnEachDisplay() async throws {
+    let halves = try await Halves()
+    halves.lock(halves.right)
+    try await halves.move(x: 0, y: -60)
+    let place = halves.middle
+    halves.lock(halves.left)
+    #expect(halves.left.frame.contains(halves.middle))
+    halves.lock(halves.right)
+    #expect(abs(halves.middle.x - place.x) <= 1 && abs(halves.middle.y - place.y) <= 1)
+  }
+
+  /// The lock is kept while the display is away, and the menu says which one is missing.
+  @Test func theWindowMovesOverWhileItsDisplayIsAwayAndComesBack() async throws {
+    let halves = try await Halves()
+    halves.lock(halves.right)
+    halves.connected = [halves.left]
+    halves.controller.refresh()
+    #expect(halves.left.frame.contains(halves.middle))
+    #expect(halves.store.displayChoices.map(\.title) == ["จอที่ลากไปไว้", "Left", "Right (ไม่ได้ต่ออยู่)"])
+    halves.connected = [halves.left, halves.right]
+    halves.controller.refresh()
+    #expect(halves.right.frame.contains(halves.middle))
+  }
+
+  @Test func theLockSurvivesARestartAndOneDisplayOffersNoChoice() async throws {
+    let halves = try await Halves()
+    #expect(halves.store.canChooseDisplay)
+    halves.lock(halves.right)
+    #expect(HuddleStore(broker: RecordingBroker([])).displayLock?.id == "right")
+    halves.lock(nil)
+    #expect(HuddleStore(broker: RecordingBroker([])).displayLock == nil)
+    halves.connected = [halves.left]
+    halves.controller.refresh()
+    #expect(!halves.store.canChooseDisplay)
+  }
+
   /// The empty room beside the bar may hang over the edge of the display, what shows may not.
   @Test(arguments: [false, true]) func theStripReachesTheSides(cardOpen: Bool) {
     let window = CGSize(width: 900, height: 300)

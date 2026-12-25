@@ -47,6 +47,17 @@ final class HuddleStore {
     didSet { UserDefaults.standard.set(onlyActive, forKey: "onlyActive") }
   }
 
+  /// Set when the floating window has to stay on one display.
+  var displayLock = UserDefaults.standard.data(forKey: "display").flatMap { try? JSONDecoder().decode(DisplayLock.self, from: $0) } {
+    didSet {
+      guard displayLock != oldValue else { return }
+      UserDefaults.standard.set(displayLock.flatMap { try? JSONEncoder().encode($0) }, forKey: "display")
+      onChange?()
+    }
+  }
+  /// The connected ones, the one with the menu bar first.
+  var displays: [Display] = []
+
   var showsWindow: Bool { mode != .hidden || barOpen }
 
   @ObservationIgnored var onChange: (() -> Void)?

@@ -54,6 +54,7 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 ## The window
 
 - Three modes, remembered between launches: **panel** (every session by name), **strip** (one bar of pictures) and **menu bar** (`hidden` in code: only the icon, with a red count while something waits). In the menu bar mode a click on the icon opens the panel under it, and a click elsewhere closes it, except on the pages for pictures and names. A new request never opens it by itself. Opening the app again also opens the panel, for a menu bar that is too full to show the icon.
+- **One display, if you like.** The floating window can be tied to a display. It keeps a place of its own on each one, counted from the corner of that display. Dragged off, it goes back when the button is let go. While its display is away it goes where a free window would, and returns with the display. The panel under the menu bar icon follows the icon instead.
 - Red means one thing: a session is waiting for you. No preset colour for a picture reads as red.
 - **Glass.** The surfaces are Liquid Glass, and older systems get a material. What has to be read before a click lies on a solid surface: the command, the folder, the warning and the buttons. The window has a clear edge of `Glass.bleed` for the shadow, and `WindowController.frame` makes up for it.
 - **The strip is a Dock.** `DockMath` lets the pictures grow near the pointer and keeps the spot under the pointer in place. The bar grows into room that is already set aside, so nothing below it moves and no button locks. `PointerReader` follows the pointer, because the window is neither key nor in the active app. With Reduce Motion the pictures keep their size. Idle sessions that do not fit the display are counted as +N; waiting and working ones are always shown.
@@ -94,7 +95,6 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 - Transcripts and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles or links, not the list or the answers. `huddlectl doctor` tells which source can be read.
 - A process of the same user could take the socket path while the app is closed. Such a process could also edit `settings.json`.
 - The 600 ms also pass while nobody can see the window, for example behind a locked screen. The command is still on screen when the owner comes back.
-- Not tried: several displays with different sizes.
 
 ## Tests
 

@@ -45,9 +45,14 @@ final class WindowController: NSObject, NSWindowDelegate {
   private var wasEditingLook = false
   /// Where the menu bar icon is on screen, or nil when the menu bar has no room for it.
   private let iconFrame: () -> CGRect?
+  private let displays: @MainActor () -> [Display]
+  private var returning: Task<Void, Never>?
 
-  init(store: HuddleStore, iconFrame: @escaping () -> CGRect?) {
+  init(
+    store: HuddleStore, displays: @escaping @MainActor () -> [Display] = Display.connected, iconFrame: @escaping () -> CGRect?
+  ) {
     self.store = store
+    self.displays = displays
     self.iconFrame = iconFrame
     super.init()
     window.delegate = self
@@ -109,20 +114,58 @@ final class WindowController: NSObject, NSWindowDelegate {
     guard store.mode != .hidden else { return }
     let top = window.frame.maxY - Glass.bleed
     let anchor = CGPoint(x: store.mode == .strip ? window.frame.midX : window.frame.maxX - Glass.bleed, y: top)
-    UserDefaults.standard.set(NSStringFromPoint(anchor), forKey: anchorKey)
+    if let locked = lockedDisplay {
+      if locked.frame.contains(anchor) { save(anchor, on: locked) } else { bringBack() }
+    } else {
+      save(anchor, on: nil)
+    }
   }
 
-  private var anchorKey: String { "anchor.\(store.mode.rawValue)" }
+  /// Nil also while that display is not connected. The window then goes where it would go without a lock, and returns
+  /// when the display does.
+  private var lockedDisplay: Display? { store.displays.first { $0.id == store.displayLock?.id } }
+
+  /// Dragged off the display it is tied to. It goes back when the button is let go, not from under the pointer.
+  private func bringBack() {
+    returning?.cancel()
+    returning = Task { [weak self] in
+      repeat { try? await Task.sleep(for: .milliseconds(50)) } while !Task.isCancelled && NSEvent.pressedMouseButtons & 1 != 0
+      if !Task.isCancelled { self?.place() }
+    }
+  }
+
+  /// Every display has a place of its own for a window that is tied to it, counted from the corner of that display, so
+  /// that it survives a new arrangement.
+  private func anchorKey(on display: Display?) -> String {
+    "anchor.\(store.mode.rawValue)" + (display.map { "." + $0.id } ?? "")
+  }
+
+  private func save(_ anchor: CGPoint, on display: Display?) {
+    let corner = display?.frame.origin ?? .zero
+    UserDefaults.standard.set(
+      NSStringFromPoint(CGPoint(x: anchor.x - corner.x, y: anchor.y - corner.y)), forKey: anchorKey(on: display))
+  }
+
+  private func savedAnchor(on display: Display?) -> CGPoint? {
+    let corner = display?.frame.origin ?? .zero
+    return UserDefaults.standard.string(forKey: anchorKey(on: display)).map(NSPointFromString)
+      .map { CGPoint(x: $0.x + corner.x, y: $0.y + corner.y) }
+  }
 
   /// The panel hangs from its top right corner, the strip from its top centre, and both from the icon in the menu bar.
   private func place() {
+    let connected = displays()
+    if store.displays != connected { store.displays = connected }
     guard store.showsWindow, size != .zero else { return }
     let icon = store.mode == .hidden ? iconFrame() : nil
-    let saved = store.mode == .hidden ? nil : UserDefaults.standard.string(forKey: anchorKey).map(NSPointFromString)
+    // Under the icon the panel belongs to the menu bar that was clicked, whatever display that is on.
+    let locked = icon == nil ? lockedDisplay : nil
+    // Without a place of its own on that display the window takes the free one, if that is there.
+    let saved = store.mode == .hidden ? nil : locked.flatMap(savedAnchor) ?? savedAnchor(on: nil)
     let wanted = icon.map { CGPoint(x: $0.midX, y: $0.midY) } ?? saved
-    let screen = wanted.flatMap { point in NSScreen.screens.first { $0.frame.insetBy(dx: -1, dy: -1).contains(point) } }
-      ?? NSScreen.main ?? NSScreen.screens.first
-    guard let area = screen?.visibleFrame else { return }
+    let display = locked ?? wanted.flatMap { point in connected.first { $0.frame.insetBy(dx: -1, dy: -1).contains(point) } }
+      ?? NSScreen.main.flatMap(Display.init).flatMap { main in connected.first { $0.id == main.id } } ?? connected.first
+    guard let area = display?.area else { return }
     if store.roomHeight != area.height - 20 { store.roomHeight = area.height - 20 }
     if store.roomWidth != area.width { store.roomWidth = area.width }
     let slack = store.mode == .strip ? StripView.slack(window: size.width, cardOpen: store.stripCardOpen) : (side: 0, bottom: 0)

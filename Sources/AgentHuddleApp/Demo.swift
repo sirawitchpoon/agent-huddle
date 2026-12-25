@@ -205,6 +205,7 @@ enum Renderer {
     let store = HuddleStore(broker: DemoBroker(Demo.snapshot))
     store.onlyActive = false
     store.roomHeight = 1200
+    store.displays = Display.connected()
     store.apply(Demo.snapshot)
     prepare(store)
 
