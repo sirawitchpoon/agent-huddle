@@ -27,6 +27,7 @@ final class HuddleStore {
   var windowTop = CGPoint.zero
   /// Height the window may use on the display it is on.
   var roomHeight: CGFloat = 700
+  var roomWidth: CGFloat = 1400
   /// The owner closed the card under the strip; stays closed until a new request arrives.
   var stripCollapsed = false
   private(set) var barOpen = false
@@ -39,6 +40,11 @@ final class HuddleStore {
       route = .home
       onChange?()
     }
+  }
+
+  /// Leaves out the sessions that neither work nor wait.
+  var onlyActive = UserDefaults.standard.bool(forKey: "onlyActive") {
+    didSet { UserDefaults.standard.set(onlyActive, forKey: "onlyActive") }
   }
 
   var showsWindow: Bool { mode != .hidden || barOpen }
@@ -73,6 +79,18 @@ final class HuddleStore {
   var resting: [Session] {
     snapshot.sessions.filter { !$0.state.needsOwner && $0.state != .working && $0.state != .gone }
   }
+
+  var restingShown: [Session] { onlyActive ? [] : resting }
+
+  /// The session in the card under the strip: the chosen one, or the one that has waited longest unless its card was closed.
+  var stripSession: Session? {
+    switch route {
+    case .session(let id), .picture(let id): session(id)
+    case .look: nil
+    case .home: stripCollapsed ? nil : waiting.first { !requests(of: $0).isEmpty }
+    }
+  }
+  var stripCardOpen: Bool { route == .look || stripSession != nil }
 
   func session(_ id: SessionID) -> Session? { snapshot.sessions.first { $0.id == id } }
 
@@ -135,10 +153,13 @@ final class HuddleStore {
     Task { await broker.dismiss(request.id) }
   }
 
-  func setPicture(_ image: URL?, crop: AvatarCrop = AvatarCrop(), folder: String?) async {
+  @discardableResult
+  func setPicture(_ image: URL?, crop: AvatarCrop = AvatarCrop(), folder: String?) async -> Bool {
     do { try await broker.setAvatar(image, crop: crop, forFolder: folder) } catch {
       say("ใช้ไฟล์นี้เป็นรูปไม่ได้")
+      return false
     }
+    return true
   }
 
   /// False when the picture could not be used, so the page can stay open with the name still in it.

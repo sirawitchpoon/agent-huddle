@@ -2,3 +2,4 @@ prototype/
 .build/
 .DS_Store
 dist/
+mod/.claude-plugin/types/

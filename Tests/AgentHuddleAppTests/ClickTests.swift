@@ -219,7 +219,7 @@ struct ClickTests {
   @Test func theAppCanBeRenamed() async throws {
     let screen = Screen(requests: [])
     await screen.settle(0.3)
-    try screen.click("เปลี่ยนชื่อและรูปแอป")
+    try screen.click("ตั้งค่า")
     await screen.settle(0.3)
     try screen.type("  ห้องพักนกฮูก ")
     await screen.settle(0.1)
@@ -239,6 +239,61 @@ struct ClickTests {
     #expect(screen.store.route == .look && screen.store.notice != nil)
     try screen.click("ยกเลิก")
     #expect(screen.store.route == .home)
+  }
+
+  /// The pictures grow under the pointer. The request below them must not move by a point, or its buttons would lock.
+  @Test func thePictureBarGrowsWithoutMovingTheRequest() async throws {
+    let screen = Screen(requests: [.bash("one", "make build"), .bash("two", "ls")], mode: .strip)
+    await screen.settle()
+    let allow = try screen.centre(of: "Allow")
+    let picture = try screen.centre(of: "Session two")
+    try screen.pointAtPictures(x: 60)
+    await screen.settle(0.6)
+    #expect(try screen.centre(of: "Session two") != picture)
+    #expect(try screen.centre(of: "Allow") == allow)
+    screen.click(at: allow)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
+  /// A picture that has grown has to answer a click over its whole width.
+  @Test(arguments: [-19, 0, 19] as [CGFloat]) func aGrownPictureIsClickableToItsEdge(offset: CGFloat) async throws {
+    let screen = Screen(requests: (0..<5).map { .bash("s\($0)", "ls") }, mode: .strip)
+    screen.store.stripCollapsed = true
+    await screen.settle(0.5)
+    let middle = try screen.centre(of: "Session s2")
+    let neighbour = try screen.centre(of: "Session s0")
+    try screen.pointAtPictures(x: 2 * 52 + 26 + offset)
+    await screen.settle(0.6)
+    // Without this the test would also pass on pictures that never grew.
+    #expect(try screen.centre(of: "Session s0") != neighbour)
+    screen.click(at: CGPoint(x: middle.x + offset, y: middle.y))
+    await screen.settle(0.2)
+    #expect(screen.store.route == .session(SessionID(raw: "s2")))
+  }
+
+  @Test func manyIdleSessionsDoNotPushTheWaitingOneOut() async throws {
+    let screen = Screen(requests: [.bash("one", "ls")], mode: .strip)
+    await screen.settle(0.3)
+    var next = screen.store.snapshot
+    next.sessions += (0..<40).map {
+      Session(id: SessionID(raw: "i\($0)"), kind: .terminal, title: "Idle \($0)", cwd: "/", projectRoot: "/", state: .idle, avatar: .initials("ID"))
+    }
+    screen.store.roomWidth = 1000
+    screen.store.apply(next)
+    await screen.settle(0.6)
+    _ = try screen.centre(of: "Session one")
+    #expect(throws: Screen.NotFound.self) { try screen.centre(of: "Idle 39") }
+  }
+
+  @Test func theDefaultPictureIsSaved() async throws {
+    let screen = Screen(requests: [])
+    await screen.settle(0.3)
+    try screen.click("ตั้งค่า")
+    await screen.settle(0.3)
+    try screen.click("บันทึก")
+    await screen.settle(0.2)
+    #expect(await screen.broker.pictureFolders == ["default"])
   }
 
   @Test func theStripAnswersToo() async throws {
@@ -294,7 +349,8 @@ actor RecordingBroker: HuddleBroker {
   }
 
   func dismiss(_ id: RequestID) {}
-  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) {}
+  private(set) var pictureFolders: [String] = []
+  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) { pictureFolders.append(folder ?? "default") }
   private var refuses = false
   func refusePictures() { refuses = true }
 
@@ -378,6 +434,14 @@ final class Screen {
         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
       window.sendEvent(event!)
     }
+  }
+
+  func pointAtPictures(x: CGFloat) throws {
+    func readers(_ view: NSView) -> [PointerView] {
+      view.subviews.flatMap(readers) + ((view as? PointerView).map { [$0] } ?? [])
+    }
+    guard let reader = readers(window.contentView!).first else { throw NotFound(label: "pointer reader", seen: []) }
+    reader.pretendPointer(at: CGPoint(x: x, y: 20))
   }
 
   /// Types into the only text field, as the keyboard would.

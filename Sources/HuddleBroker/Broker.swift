@@ -42,6 +42,8 @@ public actor Broker: HuddleBroker {
   private var agents: [AgentEntry] = []
   private var desktop: [SessionID: DesktopEntry] = [:]
   private var transcripts: [SessionID: TranscriptState] = [:]
+  private var usage: PlanUsage?
+  private var usageModified: Date?
   private var snapshot = Snapshot.empty
   private var listeners: [UUID: AsyncStream<Snapshot>.Continuation] = [:]
   private var tasks: [Task<Void, Never>] = []
@@ -60,7 +62,7 @@ public actor Broker: HuddleBroker {
     tailer = TranscriptTailer(claudeConfig: paths.claudeConfig)
     avatars = AvatarStore(paths: paths)
     gate = avatars.config.gateLog.map(GateLog.init)
-    snapshot = Snapshot(look: avatars.look)
+    snapshot = Snapshot(look: avatars.look, defaultPicture: avatars.defaultPicture)
   }
 
   // MARK: Life cycle
@@ -258,6 +260,7 @@ public actor Broker: HuddleBroker {
       let justAnswered = answeredAt.values.contains { now.timeIntervalSince($0) < 3 * settling }
       nextPoll = now.addingTimeInterval(justAnswered ? settling : busy ? options.busyPoll : options.idlePoll)
     }
+    readUsage()
     await readTranscripts()
     for (id, entry) in entries {
       if let closedAt = entry.closedAt {
@@ -297,6 +300,13 @@ public actor Broker: HuddleBroker {
       if unknown && agent.status == "idle" { apply(.turnEnded, to: id) }
     }
     return true
+  }
+
+  /// A file that is being written reads as nothing, and then the last figures stay.
+  private func readUsage() {
+    let modified = (try? FileManager.default.attributesOfItem(atPath: paths.usage.path))?[.modificationDate] as? Date
+    guard let modified, modified != usageModified else { return }
+    if let read = (try? Data(contentsOf: paths.usage)).flatMap(PlanUsage.parse) { (usage, usageModified) = (read, modified) }
   }
 
   private func readTranscripts() async {
@@ -344,9 +354,12 @@ public actor Broker: HuddleBroker {
     let sessions = mergeSessions(
       agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, desktop: desktop, transcripts: transcripts, requests: requests, requestCwds: cwds,
       avatar: avatars.avatar)
-    let look = avatars.look
-    if sessions == snapshot.sessions && requests == snapshot.requests && look == snapshot.look { return }
-    snapshot = Snapshot(revision: snapshot.revision + 1, sessions: sessions, requests: requests, look: look)
+    var next = Snapshot(
+      revision: snapshot.revision, sessions: sessions, requests: requests, look: avatars.look,
+      defaultPicture: avatars.defaultPicture, usage: usage?.current(at: Date()))
+    if next == snapshot { return }
+    next.revision += 1
+    snapshot = next
     listeners.values.forEach { $0.yield(snapshot) }
   }
 

@@ -68,6 +68,7 @@ struct RequestView: View {
         }
       }
     }
+    .solidSurface()
     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global).integral } action: { place = $0 }
     // Forgetting the old state matters when it comes back a moment later: that is a move too.
     .onChange(of: standing) { armedFor = nil }

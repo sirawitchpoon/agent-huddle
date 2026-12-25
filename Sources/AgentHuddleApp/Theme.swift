@@ -5,7 +5,8 @@ import SwiftUI
 enum Theme {
   static let background = Color(light: 0xFFFFFF, dark: 0x18191C)
   static let text = Color(light: 0x0B0B0D, dark: 0xF3F4F6)
-  static let secondary = Color(light: 0x5C5F67, dark: 0xA3A6AF)
+  /// Part of the text colour, not a grey of its own: on glass a grey can meet the same grey from the wallpaper.
+  static let secondary = text.opacity(0.74)
   static let line = Color(light: 0xDFE1E6, dark: 0x34363C)
   static let fill = Color(light: 0xF1F2F5, dark: 0x26282D)
   static let code = Color(light: 0xF1F2F5, dark: 0x0F1012)
@@ -51,13 +52,26 @@ struct PressStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         switch look {
         case .solid: shape.fill(Theme.text)
-        case .outline: shape.strokeBorder(Theme.line)
+        case .outline: shape.fill(Theme.text.opacity(0.08))
         case .plain: Color.clear
         }
       }
       .contentShape(Rectangle())
       .scaleEffect(configuration.isPressed ? 0.97 : 1)
       .animation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.14), value: configuration.isPressed)
+  }
+}
+
+/// A picture that rises to meet the pointer.
+struct LiftStyle: ButtonStyle {
+  @State private var hovering = false
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .scaleEffect(configuration.isPressed ? 0.95 : hovering ? 1.14 : 1)
+      .animation(.spring(duration: 0.25, bounce: 0.35), value: hovering)
+      .animation(.spring(duration: 0.2), value: configuration.isPressed)
+      .onHover { hovering = $0 }
+      .zIndex(hovering ? 1 : 0)
   }
 }
 
@@ -68,7 +82,7 @@ struct ProgressLine: View {
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .leading) {
-        Capsule().fill(Theme.line)
+        Capsule().fill(Theme.text.opacity(0.16))
         Capsule().fill(Theme.text)
           .frame(width: geometry.size.width * CGFloat(done) / CGFloat(max(total, 1)))
       }

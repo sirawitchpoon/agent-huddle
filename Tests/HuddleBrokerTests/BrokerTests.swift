@@ -272,6 +272,24 @@ private let allowed = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"
     await broker.stop()
   }
 
+  @Test func usageIsReadAgainWhenItChangesAndKeptWhenItIsBroken() async throws {
+    func write(_ percent: Int) throws {
+      let reset = Date(timeIntervalSinceNow: 3600).ISO8601Format()
+      try #"{"at":"\#(Date().ISO8601Format())","limits":[{"kind":"seven_day","percentUsed":\#(percent),"resetsAt":"\#(reset)"}]}"#
+        .write(to: sandbox.paths.usage, atomically: true, encoding: .utf8)
+    }
+    let broker = sandbox.broker()
+    try write(40)
+    try await broker.start()
+    _ = try await broker.first { $0.usage?.limits.first?.percent == 40 }
+    try "{".write(to: sandbox.paths.usage, atomically: true, encoding: .utf8)
+    try await Task.sleep(for: .seconds(1.3))
+    #expect(try await broker.first { _ in true }.usage?.limits.first?.percent == 40)
+    try write(41)
+    _ = try await broker.first { $0.usage?.limits.first?.percent == 41 }
+    await broker.stop()
+  }
+
   @Test func onlyOneBrokerRuns() async throws {
     let first = sandbox.broker()
     try await first.start()

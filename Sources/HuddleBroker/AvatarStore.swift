@@ -29,6 +29,10 @@ struct AvatarStore {
       crop: config.appPicture?.crop ?? AvatarCrop())
   }
 
+  var defaultPicture: AvatarRef? {
+    config.defaultPicture.map { .picture(paths.avatars.appending(path: $0.file), $0.crop) }
+  }
+
   mutating func set(_ look: AppLook) throws {
     var changed = config
     changed.appName = look.name == AppLook.standardName ? nil : look.name
@@ -41,7 +45,10 @@ struct AvatarStore {
   }
 
   mutating func set(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) throws {
-    let picture = try image.map { AvatarConfig.Picture(file: try importImage($0), crop: crop) }
+    let picture = try image.map { url in
+      let same = folder == nil && defaultPicture?.url == url ? config.defaultPicture?.file : nil
+      return AvatarConfig.Picture(file: try same ?? importImage(url), crop: crop)
+    }
     var changed = config
     if let folder {
       changed.byFolder[projectRoot(of: URL(filePath: folder).standardizedFileURL.path)] = picture

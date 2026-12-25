@@ -102,7 +102,11 @@ enum Demo {
         .init(label: "ไม่เก็บ", detail: "ดูย้อนหลังไม่ได้"),
       ], multiSelect: false)
     ]), age: 20)
-    return Snapshot(revision: 1, sessions: sessions, requests: requests)
+    let usage = PlanUsage(at: Date(), limits: [
+      .init(kind: "five_hour", percent: 34, resetsAt: Date(timeIntervalSinceNow: 7300)),
+      .init(kind: "seven_day", percent: 73, resetsAt: Date(timeIntervalSinceNow: 190_000)),
+    ])
+    return Snapshot(revision: 1, sessions: sessions, requests: requests, usage: usage)
   }()
 
   /// A command too long for the block, to see the read-to-the-end rule.
@@ -114,62 +118,116 @@ enum Demo {
   }
 }
 
-/// `--render <folder>` draws every state to PNG files, so a visual change can be checked without clicking.
+/// `--render <folder>` draws every state over a colourful backdrop, so a visual change can be checked without clicking.
+/// Glass exists only on the real screen, so this shows its windows for a moment and takes a picture of them. It can see
+/// no window but its own.
 @MainActor
 enum Renderer {
   static func run(into folder: URL) {
-    _ = NSApplication.shared
+    NSApplication.shared.setActivationPolicy(.accessory)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     for dark in [false, true] {
       let suffix = dark ? "-dark" : ""
       shot("panel\(suffix)", dark, folder) { $0.mode = .panel }
       shot("strip\(suffix)", dark, folder) { $0.mode = .strip }
+      shot("dock\(suffix)", dark, folder, pointer: 190) { $0.mode = .strip; $0.stripCollapsed = true }
       shot("question\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .session(SessionID(raw: "s2")) }
       shot("detail\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .session(SessionID(raw: "s3")) }
-      shot("picture\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .picture(SessionID(raw: "s1")) }
-      shot("strip-quiet\(suffix)", dark, folder) { $0.mode = .strip; $0.stripCollapsed = true }
-      shot("menu-bar\(suffix)", dark, folder) { $0.mode = .hidden; $0.setBarOpen(true) }
-      shot("look\(suffix)", dark, folder) { store in
-        var next = Demo.snapshot
-        next.look = AppLook(name: "ห้องพักนกฮูก", picture: URL(filePath: "/Library/User Pictures/Animals/Owl.heic"))
-        store.apply(next)
-        store.mode = .hidden
-        store.editLook()
-      }
+      shot("settings\(suffix)", dark, folder) { $0.mode = .panel; $0.route = .look }
+      // The hardest wallpapers to read on: a white window in dark mode, a black one in light mode.
+      shot("panel-worst\(suffix)", dark, folder, plain: dark ? .white : .black) { $0.mode = .panel }
+      shot("strip-worst\(suffix)", dark, folder, plain: dark ? .white : .black) { $0.mode = .strip }
     }
+    shot("only-active", false, folder) { $0.mode = .panel; $0.onlyActive = true }
+    shot("picture", false, folder) { $0.mode = .panel; $0.route = .picture(SessionID(raw: "s1")) }
     shot("long-command", false, folder) { store in
       store.mode = .panel
       var next = Demo.snapshot
       let old = next.requests[0]
       next.requests[0] = PendingRequest(
         id: old.id, session: old.session, agentType: "reviewer", toolName: old.toolName, fullText: Demo.longCommand,
-        summary: old.summary, body: old.body, digest: old.digest, receivedAt: old.receivedAt, matchedToolUseID: nil,
-        phase: .open)
+        summary: old.summary, body: old.body, digest: old.digest, receivedAt: old.receivedAt, cwd: old.cwd)
       store.apply(next)
     }
   }
 
-  private static func shot(_ name: String, _ dark: Bool, _ folder: URL, _ prepare: (HuddleStore) -> Void) {
-    let saved = ["mode"].map { ($0, UserDefaults.standard.object(forKey: $0)) }
+  private static func shot(
+    _ name: String, _ dark: Bool, _ folder: URL, pointer: CGFloat? = nil, plain: Color? = nil,
+    _ prepare: (HuddleStore) -> Void
+  ) {
+    let keys = ["mode", "onlyActive"]
+    let saved = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
     defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
     let store = HuddleStore(broker: DemoBroker())
+    store.onlyActive = false
+    store.roomHeight = 1200
     store.apply(Demo.snapshot)
     prepare(store)
+
+    let look = NSAppearance(named: dark ? .darkAqua : .aqua)
+    let backdrop = FloatingWindow()
     let window = FloatingWindow()
-    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    var size = CGSize(width: 720, height: 900)
+    var size = CGSize.zero
     let host = NSHostingView(rootView: RootView(store: store) { size = $0 })
     host.sizingOptions = []
     window.contentView = host
-    window.setFrame(CGRect(x: -20000, y: 0, width: 720, height: 900), display: true)
+    let desktop = NSHostingView(rootView: Backdrop(dark: dark, plain: plain))
+    desktop.sizingOptions = []
+    backdrop.contentView = desktop
+    [backdrop, window].forEach { $0.appearance = look }
+    let screen = NSScreen.screens[0].frame
+    window.setFrame(CGRect(x: 80, y: 40, width: 900, height: screen.height - 120), display: true)
     window.orderFrontRegardless()
-    // Long enough for layout, picture loading and the arming delay.
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.9))
-    window.setContentSize(size)
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
-    guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    try? bitmap.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name).png"))
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+    let frame = CGRect(x: 80, y: screen.height - 100 - size.height, width: size.width, height: size.height)
+    backdrop.setFrame(frame.insetBy(dx: -30, dy: -30), display: true)
+    window.setFrame(frame, display: true)
+    backdrop.orderFrontRegardless()
+    window.orderFrontRegardless()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+    if let pointer {
+      func readers(_ view: NSView) -> [PointerView] { view.subviews.flatMap(readers) + ((view as? PointerView).map { [$0] } ?? []) }
+      readers(host).first?.pretendPointer(at: CGPoint(x: pointer, y: 20))
+    }
+    // Long enough for layout, pictures, springs, and the moment that keeps new buttons locked.
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.1))
+    if let image = capture([window, backdrop], backdrop.frame, screenTop: screen.maxY) {
+      try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+        .write(to: folder.appending(path: "\(name).png"))
+    }
     window.orderOut(nil)
+    backdrop.orderOut(nil)
+  }
+
+  private typealias Capture = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?
+
+  /// ScreenCaptureKit would ask for the right to record the screen, even for a program's own windows.
+  private static func capture(_ windows: [NSWindow], _ frame: CGRect, screenTop: CGFloat) -> CGImage? {
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else { return nil }
+    var ids = windows.map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
+    guard let list = CFArrayCreate(nil, &ids, ids.count, nil) else { return nil }
+    let area = CGRect(x: frame.minX, y: screenTop - frame.maxY, width: frame.width, height: frame.height)
+    return unsafeBitCast(symbol, to: Capture.self)(area, list, 0)?.takeRetainedValue()
+  }
+}
+
+/// Stands in for a desktop with a window on it: colour, and text of the other brightness.
+private struct Backdrop: View {
+  let dark: Bool
+  let plain: Color?
+  var body: some View {
+    if let plain { plain } else { colourful }
+  }
+
+  private var colourful: some View {
+    ZStack(alignment: .topLeading) {
+      LinearGradient(
+        colors: dark ? [.black, .indigo, .teal] : [.cyan, .white, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
+      VStack(alignment: .leading, spacing: 9) {
+        ForEach(0..<60, id: \.self) { Text("let row\($0) = try await load(page: \($0)) // text behind the glass, line \($0)") }
+      }
+      .font(.system(size: 13, design: .monospaced)).foregroundStyle(dark ? .white : .black).fixedSize().padding(14)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
   }
 }

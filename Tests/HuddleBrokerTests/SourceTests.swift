@@ -160,6 +160,15 @@ private func toolUse(_ id: String, _ command: String = "ls") -> String {
     #expect(store.look.name == "Two" && store.look.picture == picture)
   }
 
+  @Test func theDefaultPictureCanBeSavedAgainWhenItsFileIsGone() throws {
+    var store = AvatarStore(paths: sandbox.paths)
+    try store.set(try picture(.png), crop: .init(), forFolder: nil)
+    let url = try #require(store.defaultPicture?.url)
+    try FileManager.default.removeItem(at: url)
+    try store.set(url, crop: AvatarCrop(zoom: 2), forFolder: nil)
+    #expect(store.defaultPicture == .picture(url, AvatarCrop(zoom: 2)))
+  }
+
   /// Written by the version before the app had a name of its own.
   @Test func anOlderConfigIsStillRead() throws {
     try #"{"byFolder":{"/dev/app":{"file":"a.png","crop":{"centerX":0.5,"centerY":0.5,"zoom":1}}}}"#

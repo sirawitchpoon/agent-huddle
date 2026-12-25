@@ -12,7 +12,8 @@ struct PanelView: View {
     }
     .frame(width: Theme.panelWidth)
     .overlay(alignment: .top) { NoticeBar(store: store).padding(.top, 5).padding(.horizontal, 8) }
-    .card(.panel)
+    .glassSurface(.panel)
+    .padding(Glass.bleed)
   }
 
   private var header: some View {
@@ -26,8 +27,7 @@ struct PanelView: View {
             Text(store.snapshot.look.name).fontWeight(.semibold).lineLimit(1)
           }
         }
-        .buttonStyle(PressStyle()).help("เปลี่ยนชื่อและรูปแอป")
-        .accessibilityLabel("เปลี่ยนชื่อและรูปแอป")
+        .buttonStyle(PressStyle()).help("ตั้งค่า").accessibilityLabel("ตั้งค่า")
         Counts(store: store).layoutPriority(1)
       } else {
         Button { store.route = .home } label: {
@@ -53,7 +53,7 @@ struct PanelView: View {
     case .picture(let id):
       if let session = store.session(id) { PicturePage(session: session, store: store) }
     case .look:
-      LookPage(store: store)
+      SettingsPage(store: store)
     case .home:
       home
     }
@@ -73,6 +73,7 @@ struct PanelView: View {
       }
       ForEach(store.working) { SessionRow(session: $0, store: store) }
       if !store.resting.isEmpty { RestingRow(store: store) }
+      if let usage = store.snapshot.usage { UsageBlock(usage: usage).padding(.top, 12) }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -97,8 +98,7 @@ private struct OpenRequest: View {
         PictureButton(session: session, size: 56, store: store)
         Button { store.route = .session(session.id) } label: {
           VStack(alignment: .leading, spacing: 2) {
-            Text(session.waitingLabel([request])).font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(Theme.alert)
+            AlertLabel(session.waitingLabel([request]))
             Text(session.title.showingHiddenInProse).font(.system(size: 14, weight: .semibold)).lineLimit(2)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,15 +107,14 @@ private struct OpenRequest: View {
       }
       RequestView(request: request, session: session, store: store).id(request.id)
     }
-    .padding(.bottom, 14)
-    .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
-    .padding(.bottom, 6)
+    .padding(.bottom, 10)
   }
 }
 
 private struct SessionRow: View {
   let session: Session
   let store: HuddleStore
+  @State private var hovering = false
 
   var body: some View {
     let requests = store.requests(of: session)
@@ -124,8 +123,7 @@ private struct SessionRow: View {
       Button { store.route = .session(session.id) } label: {
         VStack(alignment: .leading, spacing: 2) {
           if session.state.needsOwner {
-            Text(session.waitingLabel(requests)).font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(Theme.alert)
+            AlertLabel(session.waitingLabel(requests))
           }
           Text(session.title.showingHiddenInProse).font(.system(size: 14, weight: .semibold)).lineLimit(1)
           if let now = session.nowDoing { Text(now).foregroundStyle(Theme.secondary).lineLimit(1) }
@@ -147,7 +145,11 @@ private struct SessionRow: View {
         .buttonStyle(PressStyle(look: .solid)).fontWeight(.semibold)
       }
     }
-    .padding(.vertical, 8)
+    .padding(.vertical, 8).padding(.horizontal, 8)
+    .background(hovering ? Theme.text.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .padding(.horizontal, -8)
+    .onHover { hovering = $0 }
+    .animation(.easeOut(duration: 0.12), value: hovering)
   }
 }
 
@@ -156,18 +158,23 @@ private struct RestingRow: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Rectangle().fill(Theme.line).frame(height: 1)
-      Text("ว่าง \(store.resting.count)").foregroundStyle(Theme.secondary)
-      LazyVGrid(columns: [GridItem(.adaptive(minimum: 33, maximum: 33), spacing: 7)], alignment: .leading, spacing: 7) {
-        ForEach(store.resting) { session in
-          Button { store.route = .session(session.id) } label: {
-            AvatarView(avatar: session.avatar, size: 33)
+      HStack {
+        Text(store.onlyActive ? "ซ่อนห้องว่างอยู่ \(store.resting.count) ห้อง" : "ว่าง \(store.resting.count)")
+          .foregroundStyle(Theme.secondary)
+        Spacer()
+        Button(store.onlyActive ? "แสดง" : "ซ่อนห้องว่าง") { store.onlyActive.toggle() }
+          .buttonStyle(PressStyle()).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondary)
+      }
+      if !store.onlyActive {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 33, maximum: 33), spacing: 7)], alignment: .leading, spacing: 7) {
+          ForEach(store.resting) { session in
+            Button { store.route = .session(session.id) } label: { AvatarView(avatar: session.avatar, size: 33) }
+              .buttonStyle(LiftStyle()).help(session.title).accessibilityLabel(session.title)
           }
-          .buttonStyle(PressStyle()).help(session.title).accessibilityLabel(session.title)
         }
       }
     }
-    .padding(.top, 8)
+    .padding(.top, 10)
   }
 }
 
@@ -201,15 +208,6 @@ struct NoticeBar: View {
   }
 }
 
-extension View {
-  func card(_ shape: some InsettableShape) -> some View {
-    font(.system(size: 13)).foregroundStyle(Theme.text)
-      .background(Theme.background, in: shape)
-      .clipShape(shape)
-      .overlay(shape.strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5))
-  }
-}
-
 extension InsettableShape where Self == RoundedRectangle {
-  static var panel: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
+  static var panel: RoundedRectangle { RoundedRectangle(cornerRadius: 24, style: .continuous) }
 }

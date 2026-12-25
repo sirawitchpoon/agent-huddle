@@ -45,7 +45,7 @@ struct PictureButton: View {
           }
         }
     }
-    .buttonStyle(PressStyle())
+    .buttonStyle(LiftStyle())
     .onHover { hovering = $0 }
     .accessibilityLabel("เปลี่ยนรูปของ \(session.title)")
   }
@@ -64,8 +64,7 @@ struct SessionDetail: View {
         PictureButton(session: session, size: pictureSize, store: store)
         VStack(alignment: .leading, spacing: 2) {
           if session.state.needsOwner {
-            Text(session.waitingLabel(requests)).font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(Theme.alert)
+            AlertLabel(session.waitingLabel(requests))
           }
           Text(session.title.showingHiddenInProse).font(.system(size: 14, weight: .semibold)).lineLimit(2)
           if !session.state.needsOwner {
@@ -127,14 +126,24 @@ struct StepsView: View {
   }
 }
 
+/// White on red, so that the one signal that matters can be read over any wallpaper.
+struct AlertLabel: View {
+  private let text: String
+  init(_ text: String) { self.text = text }
+  var body: some View {
+    Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.white)
+      .padding(.horizontal, 7).padding(.vertical, 1.5)
+      .background(Color(light: 0xD80029, dark: 0xD80029), in: Capsule())
+  }
+}
+
 struct Counts: View {
   let store: HuddleStore
 
   var body: some View {
     HStack(spacing: 5) {
       if !store.waiting.isEmpty {
-        Text("รอคุณ \(store.waiting.count)").foregroundStyle(Theme.alert).fontWeight(.semibold)
-        Text("·").foregroundStyle(Theme.secondary)
+        AlertLabel("รอคุณ \(store.waiting.count)")
       }
       Text("ทำอยู่ \(store.working.count)").foregroundStyle(Theme.secondary)
     }

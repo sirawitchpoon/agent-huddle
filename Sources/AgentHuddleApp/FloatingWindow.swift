@@ -12,11 +12,16 @@ final class FloatingWindow: NSPanel {
     isReleasedWhenClosed = false
     isOpaque = false
     backgroundColor = .clear
-    hasShadow = true
+    // Glass casts its own shadow, and one around the clear edge would show as a box.
+    hasShadow = false
     animationBehavior = .none
   }
 
   override var canBecomeKey: Bool { true }
+
+  /// AppKit would push the clear edge of the window out from under the menu bar. `WindowController.frame` keeps what
+  /// shows on the display.
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
@@ -97,8 +102,8 @@ final class WindowController: NSObject, NSWindowDelegate {
     guard !placing else { return }
     noteTop()
     guard store.mode != .hidden else { return }
-    let anchor = store.mode == .strip ? CGPoint(x: window.frame.midX, y: window.frame.maxY)
-      : CGPoint(x: window.frame.maxX, y: window.frame.maxY)
+    let top = window.frame.maxY - Glass.bleed
+    let anchor = CGPoint(x: store.mode == .strip ? window.frame.midX : window.frame.maxX - Glass.bleed, y: top)
     UserDefaults.standard.set(NSStringFromPoint(anchor), forKey: anchorKey)
   }
 
@@ -114,29 +119,37 @@ final class WindowController: NSObject, NSWindowDelegate {
       ?? NSScreen.main ?? NSScreen.screens.first
     guard let area = screen?.visibleFrame else { return }
     if store.roomHeight != area.height - 20 { store.roomHeight = area.height - 20 }
-    let frame = Self.frame(size: size, in: area, mode: store.mode, saved: saved, icon: icon)
+    if store.roomWidth != area.width { store.roomWidth = area.width }
+    let slack = store.mode == .strip ? StripView.slack(window: size.width, cardOpen: store.stripCardOpen) : (side: 0, bottom: 0)
+    let frame = Self.frame(size: size, in: area, mode: store.mode, saved: saved, icon: icon, slack: slack)
     placing = true
     window.setFrame(frame, display: true)
-    window.invalidateShadow()
     placing = false
     noteTop()
   }
 
-  static func frame(size: CGSize, in area: CGRect, mode: HuddleStore.Mode, saved: CGPoint?, icon: CGRect?) -> CGRect {
+  static func frame(
+    size: CGSize, in area: CGRect, mode: HuddleStore.Mode, saved: CGPoint?, icon: CGRect?,
+    slack: (side: CGFloat, bottom: CGFloat) = (0, 0)
+  ) -> CGRect {
+    // The window is larger than what shows by the room for the shadow, so that room may hang over the edges.
+    let edge = Glass.bleed
     let left: CGFloat
     let top: CGFloat
     if let icon {
-      left = min(icon.midX - size.width / 2, area.maxX - size.width - 8)
-      top = min(area.maxY, icon.minY) - 4
+      left = min(icon.midX - size.width / 2, area.maxX - size.width - 8 + edge)
+      top = min(area.maxY, icon.minY) - 4 + edge
     } else {
       let home = mode == .strip ? CGPoint(x: area.midX, y: area.maxY - 6) : CGPoint(x: area.maxX - 16, y: area.maxY - 14)
       let anchor = saved.map { area.insetBy(dx: -1, dy: -1).contains($0) ? $0 : home } ?? home
-      left = mode == .strip ? anchor.x - size.width / 2 : anchor.x - size.width
-      top = anchor.y
+      left = mode == .strip ? anchor.x - size.width / 2 : anchor.x - size.width + edge
+      top = anchor.y + edge
     }
+    let side = edge + slack.side
+    // The left end wins when it does not fit: that is where the waiting sessions are.
     return CGRect(
-      x: min(max(left, area.minX), area.maxX - size.width), y: max(top - size.height, area.minY), width: size.width,
-      height: size.height)
+      x: max(min(left, area.maxX - size.width + side), area.minX - side),
+      y: max(top - size.height, area.minY - edge - slack.bottom), width: size.width, height: size.height)
   }
 }
 
