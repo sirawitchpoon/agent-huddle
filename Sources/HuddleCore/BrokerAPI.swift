@@ -6,14 +6,20 @@ public struct Snapshot: Sendable, Equatable {
   /// Live requests, plus closed ones for a short while so a row can say how it ended.
   public var requests: [PendingRequest]
   public var look: AppLook
+  /// Shown for projects without a picture of their own. Nil means their initials.
+  public var defaultPicture: AvatarRef?
+  public var usage: PlanUsage?
 
   public init(
-    revision: UInt64 = 0, sessions: [Session] = [], requests: [PendingRequest] = [], look: AppLook = AppLook()
+    revision: UInt64 = 0, sessions: [Session] = [], requests: [PendingRequest] = [], look: AppLook = AppLook(),
+    defaultPicture: AvatarRef? = nil, usage: PlanUsage? = nil
   ) {
     self.revision = revision
     self.sessions = sessions
     self.requests = requests
     self.look = look
+    self.defaultPicture = defaultPicture
+    self.usage = usage
   }
 
   public static let empty = Snapshot()

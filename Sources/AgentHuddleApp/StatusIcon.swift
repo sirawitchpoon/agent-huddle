@@ -78,7 +78,11 @@ final class StatusIcon: NSObject {
       item.state = store.mode == mode ? .on : .off
     }
     menu.addItem(.separator())
-    menu.addItem(withTitle: "ชื่อและรูปแอป…", action: #selector(editLook), keyEquivalent: "").target = self
+    let active = menu.addItem(
+      withTitle: "แสดงเฉพาะห้องที่ทำงาน", action: #selector(toggleOnlyActive), keyEquivalent: "")
+    active.target = self
+    active.state = store.onlyActive ? .on : .off
+    menu.addItem(withTitle: "ตั้งค่า…", action: #selector(editLook), keyEquivalent: ",").target = self
     menu.addItem(.separator())
     menu.addItem(
       withTitle: "ออกจาก \(store.snapshot.look.name)", action: #selector(quitChosen), keyEquivalent: "q").target = self
@@ -90,6 +94,7 @@ final class StatusIcon: NSObject {
   }
 
   @objc private func editLook() { store.editLook() }
+  @objc private func toggleOnlyActive() { store.onlyActive.toggle() }
   @objc private func quitChosen() { quit() }
   @objc private func moved() { onMove?() }
 }

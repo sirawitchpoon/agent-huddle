@@ -28,6 +28,17 @@ private let allowed = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"
     await broker.stop()
   }
 
+  @Test func theBrokerSaysWhosePictureItIs() async throws {
+    let broker = sandbox.broker()
+    try await broker.start()
+    _ = try await broker.first { $0.sessions.count == 2 }
+    try await broker.setAvatar(URL(filePath: "/Library/User Pictures/Animals/Owl.heic"), crop: .init(), forFolder: "/p/one")
+    _ = try await broker.first { $0.sessions.map(\.hasOwnPicture) == [true, false] }
+    try await broker.setAvatar(nil, crop: .init(), forFolder: "/p/one")
+    _ = try await broker.first { $0.sessions.map(\.hasOwnPicture) == [false, false] }
+    await broker.stop()
+  }
+
   @Test func aLargeRequestArrivesWhole() async throws {
     let broker = sandbox.broker()
     try await broker.start()
@@ -269,6 +280,24 @@ private let allowed = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"
     let request = try await broker.openRequest()
     #expect(await broker.answer(request.id, .allow, seenDigest: request.digest) == .sent)
     #expect(await shim.finish().stdout == allowed)
+    await broker.stop()
+  }
+
+  @Test func usageIsReadAgainWhenItChangesAndKeptWhenItIsBroken() async throws {
+    func write(_ percent: Int) throws {
+      let reset = Date(timeIntervalSinceNow: 3600).ISO8601Format()
+      try #"{"at":"\#(Date().ISO8601Format())","limits":[{"kind":"seven_day","percentUsed":\#(percent),"resetsAt":"\#(reset)"}]}"#
+        .write(to: sandbox.paths.usage, atomically: true, encoding: .utf8)
+    }
+    let broker = sandbox.broker()
+    try write(40)
+    try await broker.start()
+    _ = try await broker.first { $0.usage?.limits.first?.percent == 40 }
+    try "{".write(to: sandbox.paths.usage, atomically: true, encoding: .utf8)
+    try await Task.sleep(for: .seconds(1.3))
+    #expect(try await broker.first { _ in true }.usage?.limits.first?.percent == 40)
+    try write(41)
+    _ = try await broker.first { $0.usage?.limits.first?.percent == 41 }
     await broker.stop()
   }
 

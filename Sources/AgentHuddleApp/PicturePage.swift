@@ -97,8 +97,8 @@ struct PicturePage: View {
         Toggle("ใช้กับทุกโปรเจกต์ที่ยังไม่มีรูปด้วย", isOn: $forEveryProject).toggleStyle(.checkbox)
       }
       HStack(spacing: 8) {
-        if case .picture = session.avatar {
-          Button("ใช้ตัวย่อแทน") { finish { await store.setPicture(nil, folder: session.projectRoot) } }
+        if session.hasOwnPicture {
+          Button("เอารูปนี้ออก") { finish { await store.setPicture(nil, folder: session.projectRoot) } }
             .buttonStyle(PressStyle(look: .outline))
         }
         Button("บันทึก", action: save)
@@ -107,7 +107,8 @@ struct PicturePage: View {
       }
     }
     .onAppear {
-      if case .picture(let url, let saved) = session.avatar { (picture, crop) = (url, saved) }
+      // A picture from elsewhere is not loaded, or saving would make a copy of it for this project.
+      if session.hasOwnPicture, case .picture(let url, let saved) = session.avatar { (picture, crop) = (url, saved) }
     }
   }
 
@@ -127,52 +128,93 @@ struct PicturePage: View {
   }
 }
 
-/// The name and picture of the app itself. Both show at once in the panel and the menu bar, and the picture in the
-/// Finder. The name of the file in the Finder follows with the next `scripts/install-app.sh`.
-struct LookPage: View {
+/// The app's own name and picture, and the picture for projects that have none.
+///
+/// Name and picture show at once in the panel and the menu bar, and the picture in the Finder. The name of the file in
+/// the Finder follows with the next `scripts/install-app.sh`.
+struct SettingsPage: View {
+  private enum Target: String, CaseIterable, Identifiable {
+    case app = "ตัวแอป"
+    case projects = "รูปเริ่มต้นของห้อง"
+    var id: Self { self }
+  }
+
   let store: HuddleStore
+  @State private var target = Target.app
   @State private var name = ""
-  @State private var picture: URL?
-  @State private var crop = AvatarCrop()
+  @State private var app: (picture: URL?, crop: AvatarCrop) = (nil, AvatarCrop())
+  @State private var projects: (picture: URL?, crop: AvatarCrop) = (nil, AvatarCrop())
 
   var body: some View {
+    @Bindable var store = store
     VStack(alignment: .leading, spacing: 12) {
-      Text("ชื่อและรูปแอป").font(.system(size: 14, weight: .semibold))
-      TextField(AppLook.standardName, text: $name)
-        .textFieldStyle(.plain)
-        .padding(.vertical, 7).padding(.horizontal, 11)
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.line))
-        .onSubmit(save)
-        .accessibilityLabel("ชื่อแอป")
-      PictureEditor(picture: $picture, crop: $crop, message: "เลือกรูปสำหรับแอป") {
-        Image(systemName: AppLook.symbol).font(.system(size: 40))
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .background(Theme.fill, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
+      Text("ตั้งค่า").font(.system(size: 14, weight: .semibold))
+      Toggle("แสดงเฉพาะห้องที่ทำงานหรือรอคุณ", isOn: $store.onlyActive).toggleStyle(.checkbox)
+      Picker("รูป", selection: $target) { ForEach(Target.allCases) { Text($0.rawValue).tag($0) } }
+        .pickerStyle(.segmented).labelsHidden()
+      switch target {
+      case .app: appSection
+      case .projects: projectSection
       }
-      Text("ใช้บน menu bar ในหน้าต่าง และเป็นไอคอนใน Finder ส่วนชื่อไฟล์ใน Finder จะเปลี่ยนตอนติดตั้งรอบถัดไป")
-        .font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 8) {
         // The panel has its own way back in the header.
         if store.mode == .strip {
           Button("ยกเลิก") { store.route = .home }.buttonStyle(PressStyle(look: .outline))
         }
-        if picture != nil {
-          Button("ใช้ไอคอนเดิม") { picture = nil }.buttonStyle(PressStyle(look: .outline))
-        }
         Button("บันทึก", action: save).buttonStyle(PressStyle(look: .solid, fullWidth: true)).fontWeight(.semibold)
       }
     }
-    .onAppear {
-      let look = store.snapshot.look
-      name = look.name == AppLook.standardName ? "" : look.name
-      (picture, crop) = (look.picture, look.crop)
+    .onAppear(perform: load)
+  }
+
+  @ViewBuilder private var appSection: some View {
+    TextField(AppLook.standardName, text: $name)
+      .textFieldStyle(.plain)
+      .padding(.vertical, 7).padding(.horizontal, 11)
+      .background(Theme.background.opacity(0.94), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      .onSubmit(save)
+      .accessibilityLabel("ชื่อแอป")
+    PictureEditor(picture: $app.picture, crop: $app.crop, message: "เลือกรูปสำหรับแอป") {
+      Image(systemName: AppLook.symbol).font(.system(size: 40))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 27, style: .continuous))
     }
+    .id(Target.app)
+    note("ใช้บน menu bar ในหน้าต่าง และเป็นไอคอนใน Finder ส่วนชื่อไฟล์ใน Finder จะเปลี่ยนตอนติดตั้งรอบถัดไป")
+    if app.picture != nil { clear("ใช้ไอคอนเดิม") { app.picture = nil } }
+  }
+
+  @ViewBuilder private var projectSection: some View {
+    PictureEditor(picture: $projects.picture, crop: $projects.crop, message: "เลือกรูปเริ่มต้นของห้อง") {
+      AvatarView(avatar: .initials("AB"), size: PictureEditor<EmptyView>.box, mood: .steady)
+    }
+    .id(Target.projects)
+    note("ใช้กับทุกโปรเจกต์ที่ยังไม่ได้ตั้งรูปเอง ถ้าไม่ใส่จะเป็นตัวย่อของโปรเจกต์")
+    if projects.picture != nil { clear("กลับไปใช้ตัวย่อ") { projects.picture = nil } }
+  }
+
+  private func note(_ text: String) -> some View {
+    Text(text).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func clear(_ title: String, _ action: @escaping () -> Void) -> some View {
+    Button(title, action: action).buttonStyle(PressStyle(look: .outline))
+  }
+
+  private func load() {
+    let look = store.snapshot.look
+    name = look.name == AppLook.standardName ? "" : look.name
+    app = (look.picture, look.crop)
+    if case .picture(let url, let crop) = store.snapshot.defaultPicture { projects = (url, crop) }
   }
 
   private func save() {
-    let look = AppLook(name: name, picture: picture, crop: crop)
+    let look = AppLook(name: name, picture: app.picture, crop: app.crop)
+    let projects = projects
     Task {
-      if await store.setLook(look) { store.route = .home }
+      guard await store.setLook(look), await store.setPicture(projects.picture, crop: projects.crop, folder: nil)
+      else { return }
+      store.route = .home
     }
   }
 }

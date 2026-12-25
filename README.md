@@ -2,11 +2,16 @@
 
 A small macOS app that shows every Claude Code session on your Mac in one floating window, and lets you Allow, Deny and answer questions from there. It works with sessions in Claude Desktop, in a terminal and with `claude --bg`. Everything stays on your Mac. The rest of this page is in Thai; [docs/DESIGN.md](docs/DESIGN.md) explains how it works in English.
 
+<p align="center"><img src="docs/images/strip.png" width="720" alt="The strip: pictures of the sessions grow under the pointer, like the Dock"></p>
+<p align="center"><img src="docs/images/panel.png" width="300" alt="The panel: a permission request on top, the working sessions below, plan usage at the foot"></p>
+
 หน้าต่างลอยบน Mac สำหรับดูและตอบทุก session ของ Claude Code ในที่เดียว ทั้งใน Claude Desktop ใน terminal และที่รันด้วย `claude --bg` ทำงานในเครื่องอย่างเดียว
 
 - เห็นทุกห้องพร้อมงานที่ทำและความคืบหน้า
 - กด Allow / Deny และตอบคำถามได้ โดยเห็นคำสั่งเต็มและโฟลเดอร์ที่จะรันก่อนกด
+- หน้าตาแบบ Liquid Glass แถบบนขยายไอคอนตามเมาส์เหมือน Dock (macOS 26 ขึ้นไป รุ่นเก่ากว่าใช้พื้นโปร่งแบบเดิม)
 - ใส่รูปเองได้ทุกโปรเจกต์ และตั้งชื่อกับรูปของแอปเองได้
+- ดูได้ว่าใช้แพ็กเกจ Claude ไปกี่เปอร์เซ็นต์ (ติดตั้งส่วนเสริมเพิ่ม)
 - ปิดแอปเมื่อไรก็ได้ Claude จะกลับไปถามเองตามปกติ
 
 ต้องใช้ macOS 15 ขึ้นไป, Xcode 26 ขึ้นไป, Node.js และ Claude Code
@@ -23,10 +28,17 @@ node scripts/install-hook.mjs --apply  # สำรอง settings.json แล้
 
 ต้องเปิดแอปก่อนใส่ `--apply` เพราะแอปเป็นตัววางโปรแกรม `huddle-hook` ให้ ตอนอัปเดตหรือเปลี่ยนชื่อแอปไม่ต้องแตะ hook อีก
 
+อยากเห็น usage ในหน้าต่าง ให้ติดตั้ง[ส่วนเสริม](mod/README.md)ด้วย ห้องที่เปิดหลังจากนั้นจะส่งตัวเลขให้แอปทุกครั้งที่จบเทิร์น:
+
+```bash
+claude plugin install agent-huddle-usage --marketplace sirawitchpoon/agent-huddle
+```
+
 ## ถอน
 
 ```bash
 node scripts/install-hook.mjs --uninstall --apply
+claude plugin uninstall agent-huddle-usage   # ถ้าเคยติดตั้งส่วนเสริม
 ```
 
 แล้วลบแอปกับโฟลเดอร์ `~/Library/Application Support/AgentHuddle` ได้เลย ปิดแอปเฉยๆ ก็ปลอดภัย Claude จะถามเองตามปกติ
@@ -35,8 +47,9 @@ node scripts/install-hook.mjs --uninstall --apply
 
 - **แผงลอย แถบบน หรืออยู่บน menu bar:** สลับด้วยปุ่มมุมขวา หรือคลิกขวาที่ไอคอนบน menu bar
 - **อยู่บน menu bar:** คลิกไอคอนเพื่อเปิดแผงใต้ไอคอน คลิกที่อื่นเพื่อปิด ถ้า menu bar เต็มจนไม่เห็นไอคอน เปิดแอปซ้ำอีกครั้งแผงจะขึ้นมา
+- **ซ่อนห้องว่าง:** ปุ่มท้ายแผง ในหน้าตั้งค่า หรือเมนูคลิกขวา จะเหลือเฉพาะห้องที่ทำงานหรือรอคุณ
 - **รูปโปรเจกต์:** คลิกที่รูปของห้องนั้น ใช้ PNG, JPEG, HEIC หรือ GIF
-- **ชื่อและรูปแอป:** คลิกที่ชื่อบนแผง หรือคลิกขวาที่ไอคอน ชื่อไฟล์ใน Finder เปลี่ยนตอนรัน `scripts/install-app.sh` ครั้งถัดไป
+- **ตั้งค่า:** คลิกที่ชื่อบนแผง หรือคลิกขวาที่ไอคอน ตั้งชื่อและรูปแอป กับรูปเริ่มต้นของห้องที่ยังไม่มีรูป ชื่อไฟล์ใน Finder เปลี่ยนตอนรัน `scripts/install-app.sh` ครั้งถัดไป
 - สีแดงแปลว่ามีห้องรอคุณ
 
 ## พัฒนา
@@ -45,7 +58,9 @@ node scripts/install-hook.mjs --uninstall --apply
 swift test                          # แกน broker และการคลิกในหน้าต่างจริง
 node Tests/E2E/run.mjs              # กับ claude ตัวจริงและโมเดลปลอม แยกจากของจริงทั้งหมด
 node --test scripts/*.test.mjs      # ตัวติดตั้งแอปและ hook
+claude plugin test mod              # ส่วนเสริม usage
 .build/debug/AgentHuddleApp --demo  # ข้อมูลตัวอย่าง
+.build/debug/AgentHuddleApp --render <โฟลเดอร์>  # ถ่ายภาพทุกหน้าจอ
 .build/debug/huddlectl doctor       # อ่านข้อมูลแต่ละแหล่งได้ไหม
 ```
 

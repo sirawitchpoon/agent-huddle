@@ -14,6 +14,9 @@ struct RequestView: View {
   @State private var place = CGRect.zero
   /// Text that does not fit must be scrolled to its end before Allow works.
   @State private var readToEnd = false
+  /// Whether the block with the command is in view. The list around it scrolls too, and scrolling moves the buttons,
+  /// so the time they have to stand still starts after it.
+  @State private var commandInView = false
   @State private var picks: [String: [String]] = [:]
 
   private struct Standing: Equatable {
@@ -25,6 +28,7 @@ struct RequestView: View {
 
   private var standing: Standing { Standing(inWindow: place, window: store.windowTop, phase: request.phase) }
   private var armed: Bool { armedFor == standing }
+  private var commandRead: Bool { commandInView && readToEnd }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -44,8 +48,8 @@ struct RequestView: View {
               .buttonStyle(PressStyle(look: .outline, fullWidth: true))
             Button("Allow") { store.answer(request, .allow) }
               .buttonStyle(PressStyle(look: .solid, fullWidth: true))
-              .disabled(!readToEnd)
-              .opacity(readToEnd ? 1 : 0.45)
+              .disabled(!commandRead)
+              .opacity(commandRead ? 1 : 0.45)
           }
           .fontWeight(.semibold)
           .disabled(!armed)
@@ -68,6 +72,7 @@ struct RequestView: View {
         }
       }
     }
+    .solidSurface()
     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global).integral } action: { place = $0 }
     // Forgetting the old state matters when it comes back a moment later: that is a move too.
     .onChange(of: standing) { armedFor = nil }
@@ -83,6 +88,7 @@ struct RequestView: View {
     }
     if !request.cwd.isEmpty { FolderLine(path: request.cwd) }
     CodeBlock(title: request.toolName.showingHidden, text: request.fullText, readToEnd: $readToEnd)
+      .onScrollVisibilityChange(threshold: 0.99) { commandInView = $0 }
   }
 
   private func elsewhere(_ reason: String) -> some View {
@@ -173,6 +179,11 @@ struct CodeBlock: View {
   var limit: CGFloat = 168
   var readToEnd: Binding<Bool>?
   @State private var height: CGFloat = 0
+  /// How high the text was when its end was last in view.
+  @State private var seenHeight: CGFloat = 0
+
+  /// Worked out anew each time: a narrower column makes the text longer, and then its end is out of view again.
+  private var isRead: Bool { height > 0 && (height <= limit || seenHeight >= height - 1) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
@@ -180,7 +191,7 @@ struct CodeBlock: View {
         HStack {
           Text(title)
           Spacer()
-          if height > limit, readToEnd?.wrappedValue == false {
+          if readToEnd != nil, height > 0, !isRead {
             Text("เลื่อนอ่านให้จบก่อน Allow").foregroundStyle(Theme.alert)
           }
         }
@@ -196,13 +207,12 @@ struct CodeBlock: View {
       }
       .frame(height: min(max(height, 16), limit))
       .scrollIndicators(height > limit ? .visible : .never)
-      .onScrollGeometryChange(for: Bool.self) { geometry in
-        geometry.contentSize.height > 0 && geometry.visibleRect.maxY >= geometry.contentSize.height - 6
-      } action: { _, atEnd in
-        // `height` is 0 until the text is measured; before that everything looks like the end.
-        if atEnd, height > 0 { readToEnd?.wrappedValue = true }
+      .onScrollGeometryChange(for: CGFloat?.self) { geometry in
+        geometry.visibleRect.maxY >= geometry.contentSize.height - 6 ? geometry.contentSize.height : nil
+      } action: { _, height in
+        if let height { seenHeight = height }
       }
-      .onChange(of: height) { if height > 0, height <= limit { readToEnd?.wrappedValue = true } }
+      .onChange(of: isRead) { readToEnd?.wrappedValue = isRead }
     }
     .padding(.vertical, 9).padding(.horizontal, 11)
     .background(Theme.code, in: RoundedRectangle(cornerRadius: 9, style: .continuous))

@@ -140,3 +140,28 @@ import Testing
   ] as [(String?, String)])
   func namesAreTidied(raw: String?, name: String) { #expect(AppLook(name: raw).name == name) }
 }
+
+@Suite struct PlanUsageTests {
+  private func parse(_ text: String) -> PlanUsage? { PlanUsage.parse(Data(text.utf8)) }
+
+  @Test func readsWhatTheModWrites() throws {
+    let usage = try #require(parse(
+      #"{"at":"2026-12-25T04:19:10.463Z","limits":[{"kind":"seven_day","percentUsed":73.5,"resetsAt":"2026-12-27T09:00:00.000Z"},{"kind":"new_one","percentUsed":1}]}"#))
+    #expect(usage.limits.map(\.kind) == ["seven_day", "new_one"] && usage.limits[0].percent == 73.5)
+    let reset = try #require(usage.limits[0].resetsAt)
+    #expect(usage.current(at: reset.addingTimeInterval(-1)) == usage)
+    #expect(usage.current(at: reset)?.limits.map(\.kind) == ["new_one"])
+  }
+
+  @Test func theAgeIsThatOfTheOldestFigure() throws {
+    let usage = try #require(parse(
+      #"{"at":"2026-12-25T04:00:00Z","limits":[{"kind":"a","percentUsed":1,"at":"2026-12-25T04:00:00Z"},{"kind":"b","percentUsed":2,"at":"2026-12-25T01:00:00Z"}]}"#))
+    #expect(usage.at == (try Date("2026-12-25T01:00:00Z", strategy: .iso8601)))
+  }
+
+  @Test(arguments: [
+    "", "{", "[]", #"{"at":"2026-12-25T04:19:10Z","limits":[]}"#, #"{"limits":[{"kind":"a","percentUsed":1}]}"#,
+    #"{"at":"2026-12-25T04:19:10Z","limits":[{"kind":"a","percentUsed":"many"},{"percentUsed":3},{"kind":"b","percentUsed":-1}]}"#,
+  ])
+  func anythingElseIsNoUsage(text: String) { #expect(parse(text) == nil) }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "agent-huddle",
+  "owner": { "name": "sirawitchpoon" },
+  "plugins": [{ "name": "agent-huddle-usage", "source": "./mod" }]
+}

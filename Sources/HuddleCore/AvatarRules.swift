@@ -13,6 +13,8 @@ public struct AvatarCrop: Codable, Sendable, Equatable {
 public enum AvatarRef: Sendable, Equatable {
   case picture(URL, AvatarCrop)
   case initials(String)
+
+  public var url: URL? { if case .picture(let url, _) = self { url } else { nil } }
 }
 
 /// The name and picture the owner gave the app itself.

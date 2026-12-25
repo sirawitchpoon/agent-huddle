@@ -63,6 +63,55 @@ struct ClickTests {
     #expect(await screen.broker.answers == ["one: allow"])
   }
 
+  /// Text is measured again when its column changes, for example when a scroll bar takes room from it.
+  @Test func textThatGrowsHasToBeReadToItsNewEnd() async throws {
+    @MainActor final class Reading { var done = false }
+    let reading = Reading()
+    let words = (1...40).map { "word\($0)" }.joined(separator: " ")
+    let window = FloatingWindow()
+    window.contentView = NSHostingView(rootView: CodeBlock(
+      text: words, readToEnd: Binding(get: { reading.done }, set: { reading.done = $0 })))
+    window.keepOutOfTheWay()
+    defer { window.orderOut(nil) }
+    window.setFrame(CGRect(x: 0, y: 0, width: 500, height: 400), display: true)
+    window.orderFrontRegardless()
+    try await Task.sleep(for: .seconds(0.4))
+    #expect(reading.done)
+    window.setFrame(CGRect(x: 0, y: 0, width: 180, height: 400), display: true)
+    try await Task.sleep(for: .seconds(0.4))
+    #expect(!reading.done)
+    try Screen.scrollTextToEnd(in: window.contentView!)
+    try await Task.sleep(for: .seconds(0.4))
+    #expect(reading.done)
+  }
+
+  /// A new request is put in above the rows, and the list stays scrolled. Allow can then show without its command.
+  @Test func aCommandScrolledOutOfSightCannotBeAllowed() async throws {
+    let screen = Screen(requests: [.bash("one", "make build")])
+    await screen.settle(0.3)
+    var next = screen.store.snapshot
+    next.sessions += (0..<20).map {
+      Session(id: SessionID(raw: "w\($0)"), kind: .terminal, title: "Work \($0)", cwd: "/", projectRoot: "/", state: .working, avatar: .initials("WO"))
+    }
+    screen.store.apply(next)
+    await screen.settle()
+    // The heading and the command are out of sight, the buttons are not.
+    try screen.scrollList(to: 130)
+    await screen.settle()
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    try screen.scrollList(to: 0)
+    await screen.settle(0.2)
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    await screen.settle()
+    try screen.click("Allow")
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
   /// Options are stacked, so one click must never be enough to send one.
   @Test func anOptionIsSentOnlyWithTheSendButton() async throws {
     let screen = Screen(requests: [.question("one", [("Where?", ["Here", "There"], false)])])
@@ -219,7 +268,7 @@ struct ClickTests {
   @Test func theAppCanBeRenamed() async throws {
     let screen = Screen(requests: [])
     await screen.settle(0.3)
-    try screen.click("เปลี่ยนชื่อและรูปแอป")
+    try screen.click("ตั้งค่า")
     await screen.settle(0.3)
     try screen.type("  ห้องพักนกฮูก ")
     await screen.settle(0.1)
@@ -241,6 +290,153 @@ struct ClickTests {
     #expect(screen.store.route == .home)
   }
 
+  /// The pictures grow under the pointer. The request below them must not move by a point, or its buttons would lock.
+  @Test func thePictureBarGrowsWithoutMovingTheRequest() async throws {
+    let screen = Screen(requests: [.bash("one", "make build"), .bash("two", "ls")], mode: .strip)
+    await screen.settle()
+    let allow = try screen.centre(of: "Allow")
+    let picture = try screen.centre(of: "Session two")
+    try screen.pointAtPictures(x: 60)
+    await screen.settle(0.6)
+    #expect(try screen.centre(of: "Session two") != picture)
+    #expect(try screen.centre(of: "Allow") == allow)
+    screen.click(at: allow)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
+  /// A picture that has grown has to answer a click over its whole width.
+  @Test(arguments: [-19, 0, 19] as [CGFloat]) func aGrownPictureIsClickableToItsEdge(offset: CGFloat) async throws {
+    let screen = Screen(requests: (0..<5).map { .bash("s\($0)", "ls") }, mode: .strip)
+    // The bar slides when the pictures arrive and again when the card closes.
+    await screen.settle()
+    screen.store.stripCollapsed = true
+    await screen.settle()
+    let middle = try screen.centre(of: "Session s2")
+    let neighbour = try screen.centre(of: "Session s0")
+    try screen.pointAtPictures(x: 2 * 52 + 26 + offset)
+    await screen.settle(0.6)
+    // Without this the test would also pass on pictures that never grew.
+    #expect(try screen.centre(of: "Session s0") != neighbour)
+    screen.click(at: CGPoint(x: middle.x + offset, y: middle.y))
+    await screen.settle(0.2)
+    #expect(screen.store.route == .session(SessionID(raw: "s2")))
+  }
+
+  /// The pointer stands still while sessions end. From five to four it ends up beside the pictures, from five to three it
+  /// is over another spot, because the bar stays centred.
+  @Test(arguments: [(255, 4, nil), (182, 3, 130)] as [(CGFloat, Int, CGFloat?)])
+  func thePicturesNoticeWhenTheBarMoves(pointer: CGFloat, left: Int, then: CGFloat?) async throws {
+    let screen = Screen(requests: [], mode: .strip)
+    await screen.settle(0.3)
+    func show(_ count: Int) async {
+      var next = screen.store.snapshot
+      next.sessions = (0..<count).map {
+        Session(id: SessionID(raw: "w\($0)"), kind: .terminal, title: "Work \($0)", cwd: "/", projectRoot: "/", state: .working, avatar: .initials("WO"))
+      }
+      screen.store.apply(next)
+      await screen.settle(0.8)
+    }
+    await show(5)
+    try screen.pointAtPictures(x: pointer)
+    await screen.settle(0.6)
+    await show(left)
+    let math = DockMath(widths: Array(repeating: 52, count: left), pointer: then ?? 0, lift: then == nil ? 0 : 1)
+    let places = try (0..<left).map { try screen.centre(of: "Work \($0)").x }
+    for index in 1..<left {
+      #expect(abs((places[index] - places[index - 1]) - (math.slots[index].x - math.slots[index - 1].x)) < 1.5)
+    }
+  }
+
+  /// The default picture is not the project's own, even when both are the same file.
+  @Test(arguments: [false, true]) func onlyAnOwnPictureCanBeTakenAway(own: Bool) async throws {
+    let screen = Screen(requests: [])
+    await screen.settle(0.3)
+    let picture = AvatarRef.picture(URL(filePath: "/none.png"), AvatarCrop())
+    var session = Session(
+      id: SessionID(raw: "one"), kind: .terminal, title: "One", cwd: "/x", projectRoot: "/x", state: .idle, avatar: picture)
+    session.hasOwnPicture = own
+    var next = screen.store.snapshot
+    (next.sessions, next.defaultPicture) = ([session], picture)
+    screen.store.apply(next)
+    screen.store.route = .picture(session.id)
+    await screen.settle(0.3)
+    if own {
+      try screen.click("เอารูปนี้ออก")
+      await screen.settle(0.2)
+      #expect(await screen.broker.pictureFolders == ["/x"])
+    } else {
+      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "เอารูปนี้ออก") }
+      try screen.click("บันทึก")
+      await screen.settle(0.2)
+      #expect(await screen.broker.pictureFolders.isEmpty)
+    }
+  }
+
+  @Test func manyIdleSessionsDoNotPushTheWaitingOneOut() async throws {
+    let screen = Screen(requests: [.bash("one", "ls")], mode: .strip)
+    await screen.settle(0.3)
+    var next = screen.store.snapshot
+    next.sessions += (0..<40).map {
+      Session(id: SessionID(raw: "i\($0)"), kind: .terminal, title: "Idle \($0)", cwd: "/", projectRoot: "/", state: .idle, avatar: .initials("ID"))
+    }
+    screen.store.roomWidth = 1000
+    screen.store.apply(next)
+    await screen.settle(0.6)
+    _ = try screen.centre(of: "Session one")
+    #expect(throws: Screen.NotFound.self) { try screen.centre(of: "Idle 39") }
+  }
+
+  @Test func theDefaultPictureIsSaved() async throws {
+    let screen = Screen(requests: [])
+    await screen.settle(0.3)
+    try screen.click("ตั้งค่า")
+    await screen.settle(0.3)
+    try screen.click("บันทึก")
+    await screen.settle(0.2)
+    #expect(await screen.broker.pictureFolders == ["default"])
+  }
+
+  /// A card that fades out would still be there for a click, unlocked.
+  @Test func aCardThatWasClosedAnswersNothing() async throws {
+    let screen = Screen(requests: [.bash("one", "make build")], mode: .strip)
+    await screen.settle()
+    let spot = try screen.centre(of: "Allow")
+    screen.store.stripCollapsed = true
+    await screen.settle(0.08)
+    screen.click(at: spot)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+  }
+
+  @Test(arguments: [0.02, 0.06, 0.12, 0.25]) func aReopenedCardIsLockedAgain(after gap: Double) async throws {
+    let screen = Screen(requests: [.bash("one", "make build")], mode: .strip)
+    await screen.settle()
+    let spot = try screen.centre(of: "Allow")
+    screen.store.stripCollapsed = true
+    await screen.settle(gap)
+    screen.store.stripCollapsed = false
+    await screen.settle(0.05)
+    screen.click(at: spot)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    await screen.settle()
+    screen.click(at: spot)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
+  @Test func manyClicksInTheStripApproveOnlyTheRequestThatWasRead() async throws {
+    let screen = Screen(requests: [.bash("one", "make build"), .bash("two", "rm -rf build")], mode: .strip)
+    await screen.settle()
+    let spot = try screen.centre(of: "Allow")
+    for _ in 0..<5 {
+      screen.click(at: spot)
+      await screen.settle(0.1)
+    }
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
   @Test func theStripAnswersToo() async throws {
     let screen = Screen(requests: [.bash("one", "make build")], mode: .strip)
     await screen.settle()
@@ -251,6 +447,14 @@ struct ClickTests {
 }
 
 // MARK: Support
+
+extension FloatingWindow {
+  /// The tests run on the display somebody is working on: nothing to see, and real clicks go through.
+  func keepOutOfTheWay() {
+    alphaValue = 0.01
+    ignoresMouseEvents = true
+  }
+}
 
 /// Records answers and removes the answered request, as the real broker does.
 actor RecordingBroker: HuddleBroker {
@@ -294,7 +498,8 @@ actor RecordingBroker: HuddleBroker {
   }
 
   func dismiss(_ id: RequestID) {}
-  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) {}
+  private(set) var pictureFolders: [String] = []
+  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) { pictureFolders.append(folder ?? "default") }
   private var refuses = false
   func refusePictures() { refuses = true }
 
@@ -356,7 +561,7 @@ final class Screen {
     host.sizingOptions = []
     window.contentView = host
     window.setFrame(CGRect(x: 0, y: 0, width: 760, height: 900), display: true)
-    window.alphaValue = 0.01
+    window.keepOutOfTheWay()
     window.orderFrontRegardless()
     following = Task { [store] in await store.follow() }
   }
@@ -378,6 +583,15 @@ final class Screen {
         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
       window.sendEvent(event!)
     }
+  }
+
+  static func reader(in view: NSView) -> PointerView? {
+    view as? PointerView ?? view.subviews.lazy.compactMap(reader).first
+  }
+
+  func pointAtPictures(x: CGFloat) throws {
+    guard let reader = Self.reader(in: window.contentView!) else { throw NotFound(label: "pointer reader", seen: []) }
+    reader.pretendPointer(at: CGPoint(x: x, y: 20))
   }
 
   /// Types into the only text field, as the keyboard would.
@@ -411,15 +625,29 @@ final class Screen {
     return window.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
   }
 
+  /// Innermost first.
+  private static func scrollViews(_ view: NSView) -> [NSScrollView] {
+    view.subviews.flatMap(scrollViews) + ((view as? NSScrollView).map { [$0] } ?? [])
+  }
+
+  private static func scroll(_ view: NSScrollView, to y: CGFloat) {
+    view.contentView.scroll(to: CGPoint(x: 0, y: y))
+    view.reflectScrolledClipView(view.contentView)
+  }
+
   /// Scrolls the innermost text block that has more to show.
-  func scrollTextToEnd() throws {
-    func scrollViews(_ view: NSView) -> [NSScrollView] {
-      view.subviews.flatMap(scrollViews) + ((view as? NSScrollView).map { [$0] } ?? [])
-    }
-    guard let view = scrollViews(window.contentView!).first(where: {
+  static func scrollTextToEnd(in content: NSView) throws {
+    guard let view = scrollViews(content).first(where: {
       ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1
     }), let document = view.documentView else { throw NotFound(label: "scroll view", seen: []) }
-    view.contentView.scroll(to: CGPoint(x: 0, y: document.frame.height - view.contentView.bounds.height))
-    view.reflectScrolledClipView(view.contentView)
+    scroll(view, to: document.frame.height - view.contentView.bounds.height)
+  }
+
+  func scrollTextToEnd() throws { try Self.scrollTextToEnd(in: window.contentView!) }
+
+  /// Scrolls the whole list.
+  func scrollList(to y: CGFloat) throws {
+    guard let list = Self.scrollViews(window.contentView!).last else { throw NotFound(label: "list", seen: []) }
+    Self.scroll(list, to: y)
   }
 }

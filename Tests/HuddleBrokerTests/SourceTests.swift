@@ -160,6 +160,33 @@ private func toolUse(_ id: String, _ command: String = "ls") -> String {
     #expect(store.look.name == "Two" && store.look.picture == picture)
   }
 
+  @Test func theDefaultPictureCanBeSavedAgainWhenItsFileIsGone() throws {
+    var store = AvatarStore(paths: sandbox.paths)
+    try store.set(try picture(.png), crop: .init(), forFolder: nil)
+    let url = try #require(store.defaultPicture?.url)
+    try FileManager.default.removeItem(at: url)
+    try store.set(url, crop: AvatarCrop(zoom: 2), forFolder: nil)
+    #expect(store.defaultPicture == .picture(url, AvatarCrop(zoom: 2)))
+  }
+
+  /// The kernel names a folder in /tmp /private/tmp, and Foundation drops that again.
+  @Test func aProjectUnderPrivateKeepsItsPicture() throws {
+    var store = AvatarStore(paths: sandbox.paths)
+    let project = "/private" + sandbox.folder.path.replacing(/^\/private/, with: "")
+    try store.set(try picture(.png), crop: .init(), forFolder: project)
+    #expect(store.hasOwnPicture(project) && shown(store, project) != nil)
+  }
+
+  @Test func aPictureFromElsewhereIsNotTheProjectsOwn() throws {
+    var store = AvatarStore(paths: sandbox.paths)
+    let file = try picture(.png)
+    try store.set(file, crop: .init(), forFolder: nil)
+    try store.set(file, crop: .init(), forFolder: "/dev")
+    #expect(store.hasOwnPicture("/dev") && !store.hasOwnPicture("/dev/app") && !store.hasOwnPicture("/other"))
+    try store.set(nil, crop: .init(), forFolder: "/dev")
+    #expect(!store.hasOwnPicture("/dev") && store.avatar(for: "/dev") == store.defaultPicture)
+  }
+
   /// Written by the version before the app had a name of its own.
   @Test func anOlderConfigIsStillRead() throws {
     try #"{"byFolder":{"/dev/app":{"file":"a.png","crop":{"centerX":0.5,"centerY":0.5,"zoom":1}}}}"#

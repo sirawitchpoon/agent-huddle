@@ -20,13 +20,21 @@ struct AvatarStore {
   }
 
   func avatar(for projectRoot: String) -> AvatarRef {
-    resolveAvatar(projectRoot: projectRoot, config, dir: paths.avatars)
+    resolveAvatar(projectRoot: key(projectRoot), config, dir: paths.avatars)
   }
+
+  func hasOwnPicture(_ folder: String) -> Bool { config.byFolder[key(folder)] != nil }
+
+  private func key(_ folder: String) -> String { projectRoot(of: URL(filePath: folder).standardizedFileURL.path) }
 
   var look: AppLook {
     AppLook(
       name: config.appName, picture: config.appPicture.map { paths.avatars.appending(path: $0.file) },
       crop: config.appPicture?.crop ?? AvatarCrop())
+  }
+
+  var defaultPicture: AvatarRef? {
+    config.defaultPicture.map { .picture(paths.avatars.appending(path: $0.file), $0.crop) }
   }
 
   mutating func set(_ look: AppLook) throws {
@@ -41,10 +49,13 @@ struct AvatarStore {
   }
 
   mutating func set(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) throws {
-    let picture = try image.map { AvatarConfig.Picture(file: try importImage($0), crop: crop) }
+    let picture = try image.map { url in
+      let same = folder == nil && defaultPicture?.url == url ? config.defaultPicture?.file : nil
+      return AvatarConfig.Picture(file: try same ?? importImage(url), crop: crop)
+    }
     var changed = config
     if let folder {
-      changed.byFolder[projectRoot(of: URL(filePath: folder).standardizedFileURL.path)] = picture
+      changed.byFolder[key(folder)] = picture
     } else {
       changed.defaultPicture = picture
     }

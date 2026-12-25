@@ -1,5 +1,6 @@
 import AppKit
 import HuddleCore
+import SwiftUI
 import Testing
 
 @testable import AgentHuddleApp
@@ -10,27 +11,30 @@ struct MenuBarTests {
   private let area = CGRect(x: 0, y: 0, width: 1440, height: 870)
   private let size = CGSize(width: 348, height: 500)
 
+  /// Without the clear room for the shadow.
+  private func visible(_ frame: CGRect) -> CGRect { frame.insetBy(dx: Glass.bleed, dy: Glass.bleed) }
+
   @Test func thePanelHangsUnderTheIcon() {
     let icon = CGRect(x: 1000, y: 870, width: 40, height: 30)
     let frame = WindowController.frame(size: size, in: area, mode: .hidden, saved: nil, icon: icon)
-    #expect(frame.midX == icon.midX && frame.maxY == 866 && frame.size == size)
+    #expect(frame.midX == icon.midX && frame.maxY == 866 + Glass.bleed && frame.size == size)
   }
 
   @Test(arguments: [0, 1400] as [CGFloat]) func thePanelStaysOnTheDisplay(x: CGFloat) {
     let icon = CGRect(x: x, y: 870, width: 40, height: 30)
     let frame = WindowController.frame(size: size, in: area, mode: .hidden, saved: nil, icon: icon)
-    #expect(area.contains(frame))
+    #expect(area.contains(visible(frame)))
   }
 
   /// The menu bar can be too full for the icon. The panel then opens where the floating one starts.
   @Test func withoutAnIconThePanelOpensInTheCorner() {
     let frame = WindowController.frame(size: size, in: area, mode: .hidden, saved: nil, icon: nil)
-    #expect(frame.maxX == area.maxX - 16 && area.contains(frame))
+    #expect(visible(frame).maxX == area.maxX - 16 && area.contains(visible(frame)))
   }
 
   @Test func theFloatingPanelKeepsItsPlace() {
     let frame = WindowController.frame(size: size, in: area, mode: .panel, saved: CGPoint(x: 700, y: 600), icon: nil)
-    #expect(frame.maxX == 700 && frame.maxY == 600)
+    #expect(visible(frame).maxX == 700 && visible(frame).maxY == 600)
   }
 
   /// The real window under a stand-in icon.
@@ -40,7 +44,7 @@ struct MenuBarTests {
     let store = HuddleStore(broker: RecordingBroker([.bash("one", "make build")]))
     store.mode = .hidden
     let controller = WindowController(store: store) { icon }
-    controller.window.alphaValue = 0.01
+    controller.window.keepOutOfTheWay()
     store.onChange = { controller.refresh() }
     let following = Task { await store.follow() }
     defer {
@@ -66,6 +70,49 @@ struct MenuBarTests {
 
     store.iconClicked()
     #expect(!controller.window.isVisible)
+  }
+
+  /// The empty room beside the bar may hang over the edge of the display, what shows may not.
+  @Test(arguments: [false, true]) func theStripReachesTheSides(cardOpen: Bool) {
+    let window = CGSize(width: 900, height: 300)
+    let slack = StripView.slack(window: window.width, cardOpen: cardOpen)
+    for x in [area.minX, area.maxX] {
+      let frame = WindowController.frame(
+        size: window, in: area, mode: .strip, saved: CGPoint(x: x, y: 800), icon: nil, slack: slack)
+      let shows = visible(frame).insetBy(dx: slack.side, dy: 0)
+      #expect(x == area.minX ? shows.minX == area.minX : shows.maxX == area.maxX)
+    }
+    // With a small bar the card is the widest thing, and it has to stay on the display.
+    #expect(StripView.slack(window: Theme.dropWidth + 2 * Glass.bleed + 20, cardOpen: true).side == 10)
+  }
+
+  /// The empty room under the bar is as high as the clamp believes. The reader is a few points lower than the bar.
+  @Test func theStripReachesTheBottom() throws {
+    let host = NSHostingView(rootView: StripView(store: HuddleStore(broker: RecordingBroker([]))))
+    host.frame.size = host.fittingSize
+    host.layoutSubtreeIfNeeded()
+    let reader = try #require(Screen.reader(in: host))
+    let below = host.bounds.maxY - reader.convert(reader.bounds, to: host).maxY - Glass.bleed
+    #expect(abs(below - StripView.slack(window: host.bounds.width, cardOpen: false).bottom) < 6)
+  }
+
+  @Test func aStripThatIsTooWideKeepsItsLeftEnd() {
+    let frame = WindowController.frame(
+      size: CGSize(width: 2000, height: 100), in: area, mode: .strip, saved: nil, icon: nil, slack: (60, 60))
+    #expect(visible(frame).minX + 60 == area.minX)
+  }
+
+  /// AppKit used to push the window down, because its clear edge lies under the menu bar.
+  @Test func theWindowGoesWhereItIsPut() throws {
+    let window = FloatingWindow()
+    window.keepOutOfTheWay()
+    // AppKit leaves a window alone until it is on screen.
+    window.orderFrontRegardless()
+    defer { window.orderOut(nil) }
+    let top = try #require(NSScreen.main).visibleFrame.maxY
+    let frame = CGRect(x: 100, y: top - 90, width: 200, height: 100)
+    window.setFrame(frame, display: true)
+    #expect(window.frame == frame)
   }
 
   private func picture(in folder: URL) throws -> URL {
@@ -120,5 +167,65 @@ struct MenuBarTests {
     let lost = AppLook(picture: folder.appending(path: "gone.png"))
     FinderIcon.apply(lost, to: bundle, defaults: defaults)
     #expect(!FileManager.default.fileExists(atPath: marker) && defaults.string(forKey: "finderIcon") == nil)
+  }
+}
+
+@Suite struct UsageTextTests {
+  private let bangkok = TimeZone(identifier: "Asia/Bangkok")!
+  private func date(_ text: String) -> Date { try! Date(text, strategy: .iso8601) }
+
+  /// Minutes under ten used to lose their zero.
+  @Test(arguments: [("2026-12-25T09:00:00Z", "16:00 น."), ("2026-12-25T02:05:00Z", "09:05 น."), ("2026-12-25T06:50:00Z", "13:50 น.")])
+  func timesOfToday(utc: String, shown: String) {
+    #expect(UsageText.when(date(utc), now: date("2026-12-25T03:00:00Z"), timeZone: bangkok) == shown)
+  }
+
+  @Test func anotherDayIsNamed() {
+    let text = UsageText.when(date("2026-12-27T09:00:00Z"), now: date("2026-12-25T03:00:00Z"), timeZone: bangkok)
+    #expect(text.hasSuffix("16:00 น.") && text.contains("27") && text.contains("ธ.ค."))
+  }
+
+  @Test func onlyOldFiguresSaySo() {
+    let usage = PlanUsage(at: date("2026-12-25T03:00:00Z"), limits: [])
+    #expect(UsageText.age(of: usage, at: date("2026-12-25T03:29:00Z")) == nil)
+    #expect(UsageText.age(of: usage, at: date("2026-12-25T03:31:00Z"))?.hasPrefix("ตัวเลขเมื่อ") == true)
+  }
+}
+
+@Suite struct DockMathTests {
+  private let widths = Array(repeating: CGFloat(50), count: 9)
+
+  @Test func atRestEverythingIsInPlace() {
+    let math = DockMath(widths: widths, pointer: 220, lift: 0)
+    #expect(math.slots.map(\.x) == (0..<9).map { CGFloat($0) * 50 + 25 })
+    #expect(math.slots.allSatisfy { $0.scale == 1 } && math.left == 0 && math.right == 450)
+  }
+
+  /// The picture under the pointer must not slide away from it.
+  @Test(arguments: [1, 25, 49, 220, 449] as [CGFloat]) func theSpotUnderThePointerStays(pointer: CGFloat) throws {
+    let math = DockMath(widths: widths, pointer: pointer, lift: 1)
+    let index = Int(pointer / 50)
+    let slot = math.slots[index]
+    let inside = (pointer - CGFloat(index) * 50 - 25) * slot.scale
+    #expect(abs(slot.x + inside - pointer) < 0.001)
+  }
+
+  @Test func thePictureUnderThePointerIsTheLargest() {
+    let scales = DockMath(widths: widths, pointer: 225, lift: 1).slots.map(\.scale)
+    #expect(scales.max() == scales[4] && abs(scales[4] - 1.6) < 0.001)
+    #expect(scales[3] == scales[5] && scales[3] < scales[4] && scales[0] == 1)
+  }
+
+  @Test(arguments: [0, 100, 225, 450] as [CGFloat]) func picturesNeverOverlapOrLeaveTheirRoom(pointer: CGFloat) {
+    let math = DockMath(widths: widths, pointer: pointer, lift: 1)
+    for (one, next) in zip(math.slots, math.slots.dropFirst()) {
+      #expect(abs(next.x - one.x - 25 * (one.scale + next.scale)) < 0.001)
+    }
+    #expect(math.left >= -60 && math.right <= 510)
+  }
+
+  @Test func anEmptyBarIsFine() {
+    let math = DockMath(widths: [], pointer: 10, lift: 1)
+    #expect(math.slots.isEmpty && math.left == 0 && math.right == 0)
   }
 }

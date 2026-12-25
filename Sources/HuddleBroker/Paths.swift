@@ -14,6 +14,8 @@ public struct Paths: Sendable {
 
   public var avatars: URL { support.appending(path: "avatars") }
   public var config: URL { support.appending(path: "config.json") }
+  /// Written by the usage mod.
+  public var usage: URL { support.appending(path: "usage.json") }
   /// Where the hook entry in settings.json looks for the shim.
   public var hook: URL { support.appending(path: "bin/huddle-hook") }
 
