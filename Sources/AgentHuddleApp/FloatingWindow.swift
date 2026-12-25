@@ -98,10 +98,6 @@ final class WindowController: NSObject, NSWindowDelegate {
     if store.windowTop != top { store.windowTop = top }
   }
 
-  func windowDidChangeOcclusionState(_ notification: Notification) {
-    store.onScreen = window.occlusionState.contains(.visible)
-  }
-
   func windowDidMove(_ notification: Notification) {
     guard !placing else { return }
     noteTop()

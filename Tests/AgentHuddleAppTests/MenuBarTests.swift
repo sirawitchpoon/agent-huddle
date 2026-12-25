@@ -44,7 +44,7 @@ struct MenuBarTests {
     let store = HuddleStore(broker: RecordingBroker([.bash("one", "make build")]))
     store.mode = .hidden
     let controller = WindowController(store: store) { icon }
-    controller.window.alphaValue = 0.01
+    controller.window.keepOutOfTheWay()
     store.onChange = { controller.refresh() }
     let following = Task { await store.follow() }
     defer {
@@ -105,7 +105,7 @@ struct MenuBarTests {
   /// AppKit used to push the window down, because its clear edge lies under the menu bar.
   @Test func theWindowGoesWhereItIsPut() throws {
     let window = FloatingWindow()
-    window.alphaValue = 0.01
+    window.keepOutOfTheWay()
     // AppKit leaves a window alone until it is on screen.
     window.orderFrontRegardless()
     defer { window.orderOut(nil) }

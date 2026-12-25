@@ -24,13 +24,10 @@ struct RequestView: View {
     let window: CGPoint
     /// Other phases show other buttons in the same place.
     let phase: PendingRequest.Phase
-    let onScreen: Bool
   }
 
-  private var standing: Standing {
-    Standing(inWindow: place, window: store.windowTop, phase: request.phase, onScreen: store.onScreen)
-  }
-  private var armed: Bool { store.onScreen && armedFor == standing }
+  private var standing: Standing { Standing(inWindow: place, window: store.windowTop, phase: request.phase) }
+  private var armed: Bool { armedFor == standing }
   private var commandRead: Bool { commandInView && readToEnd }
 
   var body: some View {

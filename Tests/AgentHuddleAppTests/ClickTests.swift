@@ -71,7 +71,7 @@ struct ClickTests {
     let window = FloatingWindow()
     window.contentView = NSHostingView(rootView: CodeBlock(
       text: words, readToEnd: Binding(get: { reading.done }, set: { reading.done = $0 })))
-    window.alphaValue = 0.01
+    window.keepOutOfTheWay()
     defer { window.orderOut(nil) }
     window.setFrame(CGRect(x: 0, y: 0, width: 500, height: 400), display: true)
     window.orderFrontRegardless()
@@ -102,23 +102,6 @@ struct ClickTests {
     await screen.settle(0.2)
     #expect(await screen.broker.answers.isEmpty)
     try screen.scrollList(to: 0)
-    await screen.settle(0.2)
-    try screen.click("Allow")
-    await screen.settle(0.2)
-    #expect(await screen.broker.answers.isEmpty)
-    await screen.settle()
-    try screen.click("Allow")
-    await screen.settle(0.2)
-    #expect(await screen.broker.answers == ["one: allow"])
-  }
-
-  /// A request can arrive while the screen is locked. Its time starts when the owner can see it.
-  @Test func timeOutOfSightDoesNotCount() async throws {
-    let screen = Screen(requests: [.bash("one", "make build")])
-    screen.store.onScreen = false
-    await screen.settle()
-    try screen.click("Allow")
-    screen.store.onScreen = true
     await screen.settle(0.2)
     try screen.click("Allow")
     await screen.settle(0.2)
@@ -465,6 +448,14 @@ struct ClickTests {
 
 // MARK: Support
 
+extension FloatingWindow {
+  /// The tests run on the display somebody is working on: nothing to see, and real clicks go through.
+  func keepOutOfTheWay() {
+    alphaValue = 0.01
+    ignoresMouseEvents = true
+  }
+}
+
 /// Records answers and removes the answered request, as the real broker does.
 actor RecordingBroker: HuddleBroker {
   private(set) var answers: [String] = []
@@ -570,7 +561,7 @@ final class Screen {
     host.sizingOptions = []
     window.contentView = host
     window.setFrame(CGRect(x: 0, y: 0, width: 760, height: 900), display: true)
-    window.alphaValue = 0.01
+    window.keepOutOfTheWay()
     window.orderFrontRegardless()
     following = Task { [store] in await store.follow() }
   }

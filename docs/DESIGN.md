@@ -43,7 +43,7 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 
 ## What guards an answer
 
-- The buttons work only after they have stood still for 600 ms. They lock again when the layout, the window or the state of the request changes, because the next request slides under the pointer after an answer. Time in which the window cannot be seen, such as a locked screen, does not count.
+- The buttons work only after they have stood still for 600 ms. They lock again when the layout, the window or the state of the request changes, because the next request slides under the pointer after an answer.
 - Allow works only while the whole block with the command is in view. The list around it scrolls, and a new request is put in above the rows.
 - Text that does not fit has to be scrolled to its end before Allow works. Text over 200 KB cannot be answered here.
 - Picking an option only marks it. A send button sends it.
@@ -84,6 +84,7 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 - A session that ends its turn with a question in plain text shows as idle. Claude Code gives no signal for it.
 - Transcripts and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles or links, not the list or the answers. `huddlectl doctor` tells which source can be read.
 - A process of the same user could take the socket path while the app is closed. Such a process could also edit `settings.json`.
+- The 600 ms also pass while nobody can see the window, for example behind a locked screen. The command is still on screen when the owner comes back.
 - Not tried: several displays with different sizes.
 
 ## Tests
