@@ -68,6 +68,8 @@ public struct Session: Sendable, Equatable, Identifiable {
   public var lastCommand: String?
   public var steps: StepList
   public var avatar: AvatarRef
+  /// False when the picture is the default one, or that of a folder further up.
+  public var hasOwnPicture = false
   public var open: OpenTarget
 
   public init(

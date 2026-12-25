@@ -26,6 +26,7 @@ actor DemoBroker: HuddleBroker {
   func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) {
     for index in snapshot.sessions.indices where snapshot.sessions[index].projectRoot == folder {
       snapshot.sessions[index].avatar = image.map { .picture($0, crop) } ?? .initials("AH")
+      snapshot.sessions[index].hasOwnPicture = image != nil
     }
     publish()
   }

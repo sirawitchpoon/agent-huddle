@@ -33,6 +33,11 @@ test('a window that is not named stays until it resets', () => {
   expect(merge([over], [week(51)], NOW).length).toBe(1)
 })
 
+test('a window that is over does not replace the current one', () => {
+  const open = { ...hours(50, '2026-01-05T16:00:00.000Z'), at: minutesAgo(20) }
+  expect(merge([open], [hours(95, '2026-01-05T11:00:00.000Z')], NOW)).toEqual([open])
+})
+
 const measured = { context: { windowTokens: 1 }, rateLimits: [week(40)], changed: ['rateLimits'] } as never
 
 for (const [name, stored, hasApp, writes] of [

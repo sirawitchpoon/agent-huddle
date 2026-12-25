@@ -97,8 +97,8 @@ struct PicturePage: View {
         Toggle("ใช้กับทุกโปรเจกต์ที่ยังไม่มีรูปด้วย", isOn: $forEveryProject).toggleStyle(.checkbox)
       }
       HStack(spacing: 8) {
-        if ownPicture != nil {
-          Button("ใช้ตัวย่อแทน") { finish { await store.setPicture(nil, folder: session.projectRoot) } }
+        if session.hasOwnPicture {
+          Button(store.snapshot.defaultPicture == nil ? "ใช้ตัวย่อแทน" : "ใช้รูปเริ่มต้นแทน") { finish { await store.setPicture(nil, folder: session.projectRoot) } }
             .buttonStyle(PressStyle(look: .outline))
         }
         Button("บันทึก", action: save)
@@ -107,13 +107,9 @@ struct PicturePage: View {
       }
     }
     .onAppear {
-      if case .picture(let url, let saved) = ownPicture { (picture, crop) = (url, saved) }
+      // A picture from elsewhere is not loaded, or saving would make a copy of it for this project.
+      if session.hasOwnPicture, case .picture(let url, let saved) = session.avatar { (picture, crop) = (url, saved) }
     }
-  }
-
-  /// Nil when the session shows the default picture. That one belongs to the settings page.
-  private var ownPicture: AvatarRef? {
-    session.avatar.url == nil || session.avatar == store.snapshot.defaultPicture ? nil : session.avatar
   }
 
   private func save() {

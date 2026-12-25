@@ -272,6 +272,56 @@ struct ClickTests {
     #expect(screen.store.route == .session(SessionID(raw: "s2")))
   }
 
+  /// The pointer stands still while sessions end. From five to four it ends up beside the pictures, from five to three it
+  /// is over another spot, because the bar stays centred.
+  @Test(arguments: [(255, 4, nil), (182, 3, 130)] as [(CGFloat, Int, CGFloat?)])
+  func thePicturesNoticeWhenTheBarMoves(pointer: CGFloat, left: Int, then: CGFloat?) async throws {
+    let screen = Screen(requests: [], mode: .strip)
+    await screen.settle(0.3)
+    func show(_ count: Int) async {
+      var next = screen.store.snapshot
+      next.sessions = (0..<count).map {
+        Session(id: SessionID(raw: "w\($0)"), kind: .terminal, title: "Work \($0)", cwd: "/", projectRoot: "/", state: .working, avatar: .initials("WO"))
+      }
+      screen.store.apply(next)
+      await screen.settle(0.8)
+    }
+    await show(5)
+    try screen.pointAtPictures(x: pointer)
+    await screen.settle(0.6)
+    await show(left)
+    let math = DockMath(widths: Array(repeating: 52, count: left), pointer: then ?? 0, lift: then == nil ? 0 : 1)
+    let places = try (0..<left).map { try screen.centre(of: "Work \($0)").x }
+    for index in 1..<left {
+      #expect(abs((places[index] - places[index - 1]) - (math.slots[index].x - math.slots[index - 1].x)) < 1.5)
+    }
+  }
+
+  /// The default picture is not the project's own, even when both are the same file.
+  @Test(arguments: [false, true]) func onlyAnOwnPictureCanBeTakenAway(own: Bool) async throws {
+    let screen = Screen(requests: [])
+    await screen.settle(0.3)
+    let picture = AvatarRef.picture(URL(filePath: "/none.png"), AvatarCrop())
+    var session = Session(
+      id: SessionID(raw: "one"), kind: .terminal, title: "One", cwd: "/x", projectRoot: "/x", state: .idle, avatar: picture)
+    session.hasOwnPicture = own
+    var next = screen.store.snapshot
+    (next.sessions, next.defaultPicture) = ([session], picture)
+    screen.store.apply(next)
+    screen.store.route = .picture(session.id)
+    await screen.settle(0.3)
+    if own {
+      try screen.click("ใช้รูปเริ่มต้นแทน")
+      await screen.settle(0.2)
+      #expect(await screen.broker.pictureFolders == ["/x"])
+    } else {
+      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "ใช้รูปเริ่มต้นแทน") }
+      try screen.click("บันทึก")
+      await screen.settle(0.2)
+      #expect(await screen.broker.pictureFolders.isEmpty)
+    }
+  }
+
   @Test func manyIdleSessionsDoNotPushTheWaitingOneOut() async throws {
     let screen = Screen(requests: [.bash("one", "ls")], mode: .strip)
     await screen.settle(0.3)
@@ -294,6 +344,46 @@ struct ClickTests {
     try screen.click("บันทึก")
     await screen.settle(0.2)
     #expect(await screen.broker.pictureFolders == ["default"])
+  }
+
+  /// A card that fades out would still be there for a click, unlocked.
+  @Test func aCardThatWasClosedAnswersNothing() async throws {
+    let screen = Screen(requests: [.bash("one", "make build")], mode: .strip)
+    await screen.settle()
+    let spot = try screen.centre(of: "Allow")
+    screen.store.stripCollapsed = true
+    await screen.settle(0.08)
+    screen.click(at: spot)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+  }
+
+  @Test(arguments: [0.02, 0.06, 0.12, 0.25]) func aReopenedCardIsLockedAgain(after gap: Double) async throws {
+    let screen = Screen(requests: [.bash("one", "make build")], mode: .strip)
+    await screen.settle()
+    let spot = try screen.centre(of: "Allow")
+    screen.store.stripCollapsed = true
+    await screen.settle(gap)
+    screen.store.stripCollapsed = false
+    await screen.settle(0.05)
+    screen.click(at: spot)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers.isEmpty)
+    await screen.settle()
+    screen.click(at: spot)
+    await screen.settle(0.2)
+    #expect(await screen.broker.answers == ["one: allow"])
+  }
+
+  @Test func manyClicksInTheStripApproveOnlyTheRequestThatWasRead() async throws {
+    let screen = Screen(requests: [.bash("one", "make build"), .bash("two", "rm -rf build")], mode: .strip)
+    await screen.settle()
+    let spot = try screen.centre(of: "Allow")
+    for _ in 0..<5 {
+      screen.click(at: spot)
+      await screen.settle(0.1)
+    }
+    #expect(await screen.broker.answers == ["one: allow"])
   }
 
   @Test func theStripAnswersToo() async throws {
@@ -436,11 +526,12 @@ final class Screen {
     }
   }
 
+  static func reader(in view: NSView) -> PointerView? {
+    view as? PointerView ?? view.subviews.lazy.compactMap(reader).first
+  }
+
   func pointAtPictures(x: CGFloat) throws {
-    func readers(_ view: NSView) -> [PointerView] {
-      view.subviews.flatMap(readers) + ((view as? PointerView).map { [$0] } ?? [])
-    }
-    guard let reader = readers(window.contentView!).first else { throw NotFound(label: "pointer reader", seen: []) }
+    guard let reader = Self.reader(in: window.contentView!) else { throw NotFound(label: "pointer reader", seen: []) }
     reader.pretendPointer(at: CGPoint(x: x, y: 20))
   }
 

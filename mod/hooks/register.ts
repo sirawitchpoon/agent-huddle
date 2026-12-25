@@ -8,10 +8,12 @@ const SETTLING = 10 * 60_000
 
 /**
  * Every session reports what its own last response said, and only the windows that response named. So of two close
- * readings of one window the higher is the newer, and a window that is missing now is kept until it resets.
+ * readings of one window the higher is the newer, and a window that is missing now is kept until it resets. A session
+ * that has been idle may still report a window that is over.
  */
-export function merge(before: Limit[], now: Reading[], time: number): Limit[] {
+export function merge(before: Limit[], reported: Reading[], time: number): Limit[] {
   const at = new Date(time).toISOString()
+  const now = reported.filter(limit => limit.resetsAt === undefined || Date.parse(limit.resetsAt) > time)
   const fresh = now.map(limit => {
     const old = before.find(other => other.kind === limit.kind && other.resetsAt === limit.resetsAt)
     const stands = old?.resetsAt !== undefined && old.percentUsed > limit.percentUsed && time - Date.parse(old.at) < SETTLING

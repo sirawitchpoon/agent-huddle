@@ -1,5 +1,6 @@
 import AppKit
 import HuddleCore
+import SwiftUI
 import Testing
 
 @testable import AgentHuddleApp
@@ -85,6 +86,16 @@ struct MenuBarTests {
     #expect(StripView.slack(window: Theme.dropWidth + 2 * Glass.bleed + 20, cardOpen: true).side == 10)
   }
 
+  /// The empty room under the bar is as high as the clamp believes. The reader is a few points lower than the bar.
+  @Test func theStripReachesTheBottom() throws {
+    let host = NSHostingView(rootView: StripView(store: HuddleStore(broker: RecordingBroker([]))))
+    host.frame.size = host.fittingSize
+    host.layoutSubtreeIfNeeded()
+    let reader = try #require(Screen.reader(in: host))
+    let below = host.bounds.maxY - reader.convert(reader.bounds, to: host).maxY - Glass.bleed
+    #expect(abs(below - StripView.slack(window: host.bounds.width, cardOpen: false).bottom) < 6)
+  }
+
   @Test func aStripThatIsTooWideKeepsItsLeftEnd() {
     let frame = WindowController.frame(
       size: CGSize(width: 2000, height: 100), in: area, mode: .strip, saved: nil, icon: nil, slack: (60, 60))
@@ -94,9 +105,13 @@ struct MenuBarTests {
   /// AppKit used to push the window down, because its clear edge lies under the menu bar.
   @Test func theWindowGoesWhereItIsPut() throws {
     let window = FloatingWindow()
+    window.alphaValue = 0.01
+    // AppKit leaves a window alone until it is on screen.
+    window.orderFrontRegardless()
+    defer { window.orderOut(nil) }
     let top = try #require(NSScreen.main).visibleFrame.maxY
     let frame = CGRect(x: 100, y: top - 90, width: 200, height: 100)
-    window.setFrame(frame, display: false)
+    window.setFrame(frame, display: true)
     #expect(window.frame == frame)
   }
 

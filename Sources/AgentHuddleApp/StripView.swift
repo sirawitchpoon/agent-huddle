@@ -29,8 +29,9 @@ struct StripView: View {
         FittedScroll(limit: store.roomHeight - Self.height - 40) { card.padding(14) }
           .frame(width: Theme.dropWidth, alignment: .leading)
           .glassSurface(.panel)
-          // No movement here: the buttons in the card would lock until it has come to rest.
-          .transition(.opacity)
+          // It fades in without moving, or its buttons would stay locked until it has come to rest. It leaves at once:
+          // a card that fades out keeps its buttons unlocked, and so does one that comes back during the fade.
+          .transition(.asymmetric(insertion: .opacity, removal: .identity))
       } else {
         // The window ends where its content ends, so grown pictures and their names need this room.
         Color.clear.frame(height: Self.overhang + Self.tagHeight)

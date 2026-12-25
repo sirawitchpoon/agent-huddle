@@ -23,6 +23,10 @@ struct AvatarStore {
     resolveAvatar(projectRoot: projectRoot, config, dir: paths.avatars)
   }
 
+  func hasOwnPicture(_ folder: String) -> Bool { config.byFolder[key(folder)] != nil }
+
+  private func key(_ folder: String) -> String { projectRoot(of: URL(filePath: folder).standardizedFileURL.path) }
+
   var look: AppLook {
     AppLook(
       name: config.appName, picture: config.appPicture.map { paths.avatars.appending(path: $0.file) },
@@ -51,7 +55,7 @@ struct AvatarStore {
     }
     var changed = config
     if let folder {
-      changed.byFolder[projectRoot(of: URL(filePath: folder).standardizedFileURL.path)] = picture
+      changed.byFolder[key(folder)] = picture
     } else {
       changed.defaultPicture = picture
     }

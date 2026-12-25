@@ -47,6 +47,7 @@ final class PointerView: NSView {
   var onMove: ((CGPoint?) -> Void)?
   /// Where the pointer is in window coordinates. Tests and `--render` put their own here.
   lazy var pointer: () -> CGPoint? = { [weak self] in self?.window?.mouseLocationOutsideOfEventStream }
+  private var last: CGPoint?
   override var isFlipped: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -55,19 +56,26 @@ final class PointerView: NSView {
     trackingAreas.forEach(removeTrackingArea)
     addTrackingArea(NSTrackingArea(
       rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-    // When the bar shrinks away from under a pointer that stands still, nobody says that it has left.
-    if let place = pointer(), !bounds.contains(convert(place, from: nil)) { onMove?(nil) }
+    // When the bar moves or shrinks under a pointer that stands still, no event says so.
+    guard last != nil, let place = pointer().map({ convert($0, from: nil) }) else { return }
+    report(bounds.contains(place) ? place : nil)
+  }
+
+  private func report(_ place: CGPoint?) {
+    if place == last { return }
+    last = place
+    onMove?(place)
   }
 
   func pretendPointer(at place: CGPoint) {
     let inWindow = convert(place, to: nil)
     pointer = { inWindow }
-    onMove?(place)
+    report(place)
   }
 
   override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-  override func mouseMoved(with event: NSEvent) { onMove?(convert(event.locationInWindow, from: nil)) }
-  override func mouseExited(with event: NSEvent) { onMove?(nil) }
+  override func mouseMoved(with event: NSEvent) { report(convert(event.locationInWindow, from: nil)) }
+  override func mouseExited(with event: NSEvent) { report(nil) }
 }
 
 /// The Dock's arithmetic: pictures grow with the pointer, their neighbours a little less, and the spot under the

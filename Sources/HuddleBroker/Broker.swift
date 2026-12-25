@@ -351,9 +351,10 @@ public actor Broker: HuddleBroker {
   private func publish() {
     let requests = entries.values.filter(\.placed).map(\.request).sorted { $0.receivedAt < $1.receivedAt }
     let cwds = Dictionary(entries.values.map { ($0.hook.session, $0.hook.cwd) }, uniquingKeysWith: { first, _ in first })
-    let sessions = mergeSessions(
+    var sessions = mergeSessions(
       agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, desktop: desktop, transcripts: transcripts, requests: requests, requestCwds: cwds,
       avatar: avatars.avatar)
+    for index in sessions.indices { sessions[index].hasOwnPicture = avatars.hasOwnPicture(sessions[index].projectRoot) }
     var next = Snapshot(
       revision: snapshot.revision, sessions: sessions, requests: requests, look: avatars.look,
       defaultPicture: avatars.defaultPicture, usage: usage?.current(at: Date()))

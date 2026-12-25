@@ -26,13 +26,13 @@ node scripts/install-hook.mjs          # ครั้งแรกเท่าน
 node scripts/install-hook.mjs --apply  # สำรอง settings.json แล้วเพิ่ม hook
 ```
 
+ต้องเปิดแอปก่อนใส่ `--apply` เพราะแอปเป็นตัววางโปรแกรม `huddle-hook` ให้ ตอนอัปเดตหรือเปลี่ยนชื่อแอปไม่ต้องแตะ hook อีก
+
 อยากเห็น usage ในหน้าต่าง ให้ติดตั้ง[ส่วนเสริม](mod/README.md)ด้วย ห้องที่เปิดหลังจากนั้นจะส่งตัวเลขให้แอปทุกครั้งที่จบเทิร์น:
 
 ```bash
 claude plugin install agent-huddle-usage --marketplace sirawitchpoon/agent-huddle
 ```
-
-ต้องเปิดแอปก่อนใส่ `--apply` เพราะแอปเป็นตัววางโปรแกรม `huddle-hook` ให้ ตอนอัปเดตหรือเปลี่ยนชื่อแอปไม่ต้องแตะ hook อีก
 
 ## ถอน
 
