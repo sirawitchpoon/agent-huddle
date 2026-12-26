@@ -81,6 +81,39 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 - **A stale "working" is worse than none.** The sessions go 60 s after the last reply.
 - **Showing only.** A request comes over the socket of this Mac, so everything that decides about one looks at the sessions of this Mac alone. A session that is listed here and there shows once, as the one here. Claude Desktop keeps its files for sessions over ssh on this Mac too, so they have their title and their link.
 
+## The control room
+
+A window of its own for teams on another computer: a head is a session in the folder of the team, its members are subagents. It is set up by hand while the app is closed, because every name in it is the owner's own:
+
+```json
+{
+  "byFolder": {},
+  "controlRoom": {
+    "host": "harbor", "root": "~/work",
+    "names": { ".": { "head": "Haven" }, "map": { "team": "Compass", "head": "Mira", "picture": "mira" } }
+  }
+}
+```
+
+- **A team is a folder with members.** Every folder up to three levels below `root` with files in `.claude/agents` is one, so a new team shows by itself, under its folder's name until `names` has a nicer one. A git worktree holds a copy of every member and is skipped. `.` is the centre.
+- **It comes with the look that is taken anyway.** `TeamScript` is added to the script of `HostPoller`, prints one line per fact and only reads. `TeamReport` is the one place that knows these files. A report without its last line counts as none, because teams would be missing without a word. The sessions in the floating window never depend on it.
+- **Files, not hooks.** `subagents/agent-*.meta.json` names who does what, `finished` in it marks the end, and inside a workflow `journal.jsonl` does. Hooks know no names of tasks, tell nothing when work is stopped or its session dies, and would have to be installed. The end is not marked then either, so a record without a mark counts only while the session behind it works or waits, and only when it moved after that process started.
+
+| State | When |
+| --- | --- |
+| at work | no mark, its session waits for it, and its transcript moved in the last 10 minutes |
+| quiet | the same, but nothing was written for longer |
+| broken | no mark, and its session is gone or free. Not in the first 20 s, because the mark can come a little late |
+| done | marked, less than an hour ago |
+| idle | everything else |
+| not known | not one of three or more records that must be over has a mark: Claude changed how it marks them |
+
+- **Every session below `root` counts**, also one in no team, so nobody who waits is left out. Prompts are answered in Claude. What a member asks shows at its head, which is where Claude reports it.
+- **Rest can hide a question.** A head that ended its turn within the hour is listed under what waits, and "nothing waits" is said only when there is none.
+- **One failed look makes everything past.** All of it is then told as "at that time", with the age of the news and without a button to open anything. The same goes when nothing was heard for a while, as after this Mac has slept. While the window can be seen the computer is read every 10 s and tried again after 15 s.
+- **Light and shape tell the state, nothing moves for show.** `StarChart` works out the places from the number of teams and members, so nobody moves when somebody starts to work. No name lies on another: when it gets tight those who rest are counted instead of drawn, and beyond four teams the ones with news are drawn and the others get a line.
+- **Pictures** are looked for as `people/<name>.png` in the app's folder. They are neither copied nor sent anywhere. Without one a constellation is drawn from the name.
+
 ## Reasons from your own gate hook
 
 If you have a PreToolUse hook that answers `ask` with a reason, the reason is worth seeing before you allow the command. Let the hook write a log before it answers, and name the log in `~/Library/Application Support/AgentHuddle/config.json`:
@@ -101,7 +134,7 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 ## Known limits
 
 - A session that ends its turn with a question in plain text shows as idle. Claude Code gives no signal for it.
-- Transcripts and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles or links, not the list or the answers. `huddlectl doctor` tells which source can be read.
+- Transcripts, the records of subagents and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles, links or the state of a member, not the list or the answers. `huddlectl doctor` tells which source can be read.
 - A process of the same user could take the socket path while the app is closed. Such a process could also edit `settings.json`.
 - The 600 ms also pass while nobody can see the window, for example behind a locked screen. The command is still on screen when the owner comes back.
 - Sessions of other computers are only shown. A plan made more than 512 KB before the first look at one appears when Claude next writes the whole plan. Names in files that `~/.ssh/config` includes are not offered, but can be added to `hosts` by hand while the app is closed.

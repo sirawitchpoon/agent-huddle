@@ -81,26 +81,28 @@ public struct ControlRoom: Sendable, Equatable {
     /// Nil when the owner gave none.
     public let headName: String?
     public let headPicture: URL?
-    /// The session that leads the team: the one that waits, or works, before one that rests. Nil when none is open.
+    /// The session that leads the team: one in its own folder, and of several the one that waits, or works, before one
+    /// that rests. Nil when none is open.
     public let head: Session?
-    /// How many more sessions are open in the same folder.
-    public let moreSessions: Int
-    /// When a head that rests now last wrote something. It may have ended its turn with a question.
-    public let turnEndedAt: Date?
+    /// Every open session in the folder and below it, the head included. The centre also has those that are in no team,
+    /// so that nobody who waits is left out.
+    public let sessions: [Session]
+    /// When something was last written about each of them.
+    public let movedAt: [SessionID: Date]
     public let members: [Member]
     /// Helpers at work that are no members.
     public let helpers: Int
     public init(
       id: String, name: String, headName: String? = nil, headPicture: URL? = nil, head: Session? = nil,
-      moreSessions: Int = 0, turnEndedAt: Date? = nil, members: [Member] = [], helpers: Int = 0
+      sessions: [Session] = [], movedAt: [SessionID: Date] = [:], members: [Member] = [], helpers: Int = 0
     ) {
       self.id = id
       self.name = name
       self.headName = headName
       self.headPicture = headPicture
       self.head = head
-      self.moreSessions = moreSessions
-      self.turnEndedAt = turnEndedAt
+      self.sessions = sessions
+      self.movedAt = movedAt
       self.members = members
       self.helpers = helpers
     }
@@ -167,12 +169,18 @@ public func controlRoom(
     return silence < settling ? .working : .broken(at: record.movedAt)
   }
 
-  func team(_ folder: TeamReport.Folder, root: String) -> ControlRoom.Team {
-    let isCenter = folder.path == "."
+  let root = report?.root ?? settings.root
+  let folders = (report?.folders ?? []).contains { $0.path == "." } ? report!.folders : [TeamReport.Folder(path: ".")]
+  func path(_ folder: TeamReport.Folder) -> String { folder.path == "." ? root : root + "/" + folder.path }
+  /// A session in a worktree of the team belongs to the team.
+  func place(_ session: Session) -> String { projectRoot(of: listed[session.id]?.cwd ?? session.cwd) }
+  let rooms = Dictionary(grouping: sessions.filter { $0.state != .gone }) { session in
+    folders.filter { place(session) == path($0) || place(session).hasPrefix(path($0) + "/") }.max { path($0).count < path($1).count }?.path
+  }
+
+  func team(_ folder: TeamReport.Folder) -> ControlRoom.Team {
     let names = settings.names[folder.path]
-    let path = isCenter ? root : root + "/" + folder.path
-    // A session in a worktree of the team belongs to the team.
-    let open = sessions.filter { projectRoot(of: listed[$0.id]?.cwd ?? $0.cwd) == path && $0.state != .gone }
+    let open = rooms[folder.path] ?? []
     func rank(_ session: Session) -> Int {
       switch session.state {
       case .needsAnswer, .waiting: 0
@@ -180,7 +188,8 @@ public func controlRoom(
       case .idle, .done, .failed, .gone: 2
       }
     }
-    let head = open.min { (rank($0), folder.lastMoved($1)) < (rank($1), folder.lastMoved($0)) }
+    let head = open.filter { place($0) == path(folder) }
+      .min { (rank($0), folder.lastMoved($1)) < (rank($1), folder.lastMoved($0)) }
     let byType = Dictionary(grouping: folder.records.map { ($0, state($0)) }, by: \.0.type)
     let members = folder.members.map { member in
       // One at work wins over the others. Otherwise the last thing it did counts.
@@ -191,17 +200,15 @@ public func controlRoom(
     }
     let known = Set(folder.members.map(\.name))
     return ControlRoom.Team(
-      id: folder.path, name: names?.team ?? (path as NSString).lastPathComponent, headName: names?.head,
-      headPicture: names?.picture.flatMap(picture), head: head, moreSessions: max(0, open.count - 1),
-      turnEndedAt: head.flatMap { $0.state.isActive ? nil : folder.movedAt[$0.id] }, members: members,
+      id: folder.path, name: names?.team ?? (path(folder) as NSString).lastPathComponent, headName: names?.head,
+      headPicture: names?.picture.flatMap(picture), head: head, sessions: open,
+      movedAt: folder.movedAt.filter { moved in open.contains { $0.id == moved.key } }, members: members,
       helpers: byType.filter { !known.contains($0.key) }.values.joined().count { $0.1 == .working })
   }
 
-  let root = report?.root ?? settings.root
-  let center = report?.folders.first { $0.path == "." } ?? TeamReport.Folder(path: ".")
+  let all = folders.map(team)
   return ControlRoom(
-    host: settings.host, readAt: readAt, trouble: trouble, center: team(center, root: root),
-    teams: report?.folders.filter { $0.path != "." }.map { team($0, root: root) } ?? [])
+    host: settings.host, readAt: readAt, trouble: trouble, center: all.first { $0.id == "." }!, teams: all.filter { $0.id != "." })
 }
 
 extension TeamReport.Folder {

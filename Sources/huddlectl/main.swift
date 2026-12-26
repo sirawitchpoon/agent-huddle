@@ -91,7 +91,7 @@ func teams() async {
   if let trouble = room.trouble { return print("\(room.host): \(trouble)") }
   for team in [room.center] + room.teams {
     let head = team.head.map { "\($0.state)" } ?? "not open"
-    print("\(team.name.showingHiddenInProse)\t\(team.id.showingHiddenInProse)\t\(head)\t\(team.moreSessions) more, \(team.helpers) helpers")
+    print("\(team.name.showingHiddenInProse)\t\(team.id.showingHiddenInProse)\t\(head)\t\(team.sessions.count) sessions, \(team.helpers) helpers")
     for member in team.members { print("  \(member.id)\t\(member.state)\t\(member.task ?? "")") }
   }
   print("\(room.teams.count) teams, \(room.teams.map(\.members.count).reduce(0, +)) members, \(unreadable) records cannot be read")

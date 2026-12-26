@@ -131,13 +131,24 @@ import Testing
        {"sessionId":"o","status":"busy","cwd":"/work/map-two"}]
       """#
     let shown = try room([], agents: list)
-    #expect(shown.teams[0].head?.id.raw == "h3" && shown.teams[0].moreSessions == 2)
-    #expect(shown.center.head?.id.raw == "c1" && shown.center.moreSessions == 0)
+    #expect(shown.teams[0].head?.id.raw == "h3" && shown.teams[0].sessions.count == 3)
+    #expect(shown.center.head?.id.raw == "c1" && shown.center.sessions.map(\.id.raw) == ["c1", "o"])
     let resting = #"[{"sessionId":"h1","status":"idle","cwd":"/work/map"},{"sessionId":"h2","status":"idle","cwd":"/work/map"}]"#
     let moved = ["session\t1799999000\th1", "session\t1799999900\th2"]
     let team = try room(moved, agents: resting).teams[0]
-    #expect(team.head?.id.raw == "h2" && team.turnEndedAt == now.addingTimeInterval(-100))
+    #expect(team.head?.id.raw == "h2" && team.movedAt[SessionID(raw: "h2")] == now.addingTimeInterval(-100))
     #expect(try room([], agents: "[]").teams[0].head == nil)
+  }
+
+  /// It waits in a folder below the team, or in one that is no team at all. Neither leads anybody.
+  @Test func whoeverWaitsSomewhereBelowIsNotLeftOut() throws {
+    let list = #"""
+      [{"sessionId":"d","status":"waiting","cwd":"/work/map/docs"},{"sessionId":"n","status":"waiting","cwd":"/work/notes"},
+       {"sessionId":"x","status":"waiting","cwd":"/workshop"}]
+      """#
+    let shown = try room([], agents: list)
+    #expect(shown.teams[0].head == nil && shown.teams[0].sessions.map(\.id.raw) == ["d"])
+    #expect(shown.center.head == nil && shown.center.sessions.map(\.id.raw) == ["n"])
   }
 
   @Test func membersComeFromTheirFiles() throws {

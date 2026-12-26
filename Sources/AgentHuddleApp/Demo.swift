@@ -160,8 +160,55 @@ actor DemoBroker: HuddleBroker {
       RemoteHost(name: "studio", isOn: true, contact: .ok), RemoteHost(name: "build-box", isOn: false),
       RemoteHost(name: "attic", isOn: true, contact: .unreachable(since: Date())),
     ]
-    return Snapshot(revision: 1, sessions: sessions, requests: requests, library: library, usage: usage, hosts: hosts)
+    return Snapshot(
+      revision: 1, sessions: sessions, requests: requests, library: library, usage: usage, hosts: hosts, controlRoom: room())
   }()
+
+  /// Made-up teams on a made-up computer.
+  static func room(teams: Int = 2, calm: Bool = false, trouble: ControlRoom.Trouble? = nil) -> ControlRoom {
+    let now = Date()
+    let readAt = trouble == nil ? now.addingTimeInterval(-4) : now.addingTimeInterval(-14 * 60)
+    func ago(_ minutes: Double) -> Date { readAt.addingTimeInterval(-minutes * 60) }
+    func session(_ folder: String, _ title: String, _ state: SessionState, command: String? = nil) -> Session {
+      Session(
+        id: SessionID(raw: "room-\(folder)"), kind: .desktop(localID: "local_\(folder)"), title: title, cwd: "/demo/\(folder)",
+        projectRoot: "/demo/\(folder)", state: state, lastCommand: command, avatar: .initials("?"),
+        open: .deepLink(URL(string: "claude://claude.ai/epitaxy/local_\(folder)")!), host: "harbor-mini")
+    }
+    func member(_ id: String, _ role: String, _ state: MemberState = .idle, _ task: String? = nil) -> ControlRoom.Member {
+      ControlRoom.Member(id: id, role: role, state: calm ? .idle : state, task: calm ? nil : task)
+    }
+    func team(_ id: String, _ name: String, _ head: String, _ session: Session?, moved: Double, _ members: [ControlRoom.Member], helpers: Int = 0)
+      -> ControlRoom.Team
+    {
+      ControlRoom.Team(
+        id: id, name: name, headName: head, head: session, sessions: [session].compactMap(\.self),
+        movedAt: session.map { [$0.id: ago(moved)] } ?? [:], members: members, helpers: calm ? 0 : helpers)
+    }
+    var all = [
+      team("compass", "ทีมเข็มทิศ", "Mira",
+        session("compass", "ส่งโค้ดหน้าเลือกท่าเรือขึ้น GitHub", calm ? .idle : .waiting("permission prompt"), command: "git push -u origin feature/harbor-picker"),
+        moved: calm ? 300 : 3, [
+          member("tovan", "เขียนโค้ด", .working, "แก้กราฟน้ำขึ้นน้ำลงบนมือถือ"), member("suri", "ออกแบบหน้าจอ", .done(at: ago(8)), "ภาพตัวอย่าง 3 แบบ"),
+          member("bram", "ตรวจโค้ด", .quiet(since: ago(14)), "ตรวจงานหน้าเลือกท่าเรือ"), member("noor", "ตรวจความปลอดภัย"),
+          member("elio", "เชื่อมต่อระบบ", .broken(at: ago(30)), "ดึงตารางน้ำจากสถานีวัด"), member("kesi", "ลองใช้แอปจริง"),
+          member("ode", "ที่ปรึกษา"), member("halden", "ครูฝึกทีม"),
+        ]),
+      team("signal", "ทีมสัญญาณ", "Ansel", session("signal", "รวมคำตอบสัมภาษณ์", calm ? .idle : .working), moved: calm ? 200 : 1, [
+        member("veda", "ฟังผู้ใช้", .working, "สรุปสัมภาษณ์ชาวประมง 5 คน"), member("rook", "ตรวจข้อเท็จจริง"), member("pia", "ทำสไลด์"),
+        member("corin", "หาข้อมูลตลาด", .done(at: ago(11)), "เทียบแอปคล้ายกัน 7 ตัว"), member("wren", "ค้านข้อเสนอ"), member("lio", "ตามงานค้าง"),
+      ], helpers: 2),
+      team("quay", "ทีมท่าเรือ", "Orin", session("quay", "จัดตารางเรือเข้า", .working), moved: 1,
+        ["aldo", "bela", "cato", "dara", "esme", "finn", "gita"].map { member($0, "", $0 == "bela" ? .working : .idle) }),
+      team("beacon", "ทีมประภาคาร", "Saba", nil, moved: 0, ["hugo", "ines", "joss", "kaya", "lumi"].map { member($0, "") }),
+      team("wave", "ทีมคลื่น", "Teo", session("wave", "วัดคลื่น", .working), moved: 1,
+        ["moss", "nilo", "opal", "perl", "quin", "rhea", "sol", "tarn", "ula"].map { member($0, "", $0 == "opal" || $0 == "sol" ? .working : .idle) }),
+      team("wind", "ทีมลม", "Yara", nil, moved: 0, ["vito", "wynn", "xara", "yule"].map { member($0, "") }),
+    ]
+    all = Array(all.prefix(teams))
+    let center = team(".", "งานทั้งหมด", "Haven", session("base", "ดูภาพรวมทุกทีม", .idle), moved: calm ? 400 : 6, [])
+    return ControlRoom(host: "harbor-mini", readAt: readAt, trouble: trouble, center: center, teams: all)
+  }
 
   /// A command too long for the block, to see the read-to-the-end rule.
   static let longCommand = (1...24).map { "echo step-\($0) && \\" }.joined(separator: "\n") + "\nrm -rf build"
@@ -195,6 +242,14 @@ enum Renderer {
       shot("panel-worst\(suffix)", dark, folder, plain: dark ? .white : .black) { $0.mode = .panel }
       shot("strip-worst\(suffix)", dark, folder, plain: dark ? .white : .black) { $0.mode = .strip }
     }
+    roomShot("room", Demo.room(), folder)
+    roomShot("room-off", Demo.room(trouble: .unreachable), folder)
+    roomShot("room-calm", Demo.room(calm: true), folder)
+    roomShot("room-crowd", Demo.room(teams: 6), folder)
+    roomShot("room-small", Demo.room(teams: 4), folder, size: ControlRoomView.smallest)
+    roomShot("room-first", ControlRoom(host: "harbor-mini", readAt: nil, center: .init(id: ".", name: ""), teams: []), folder)
+    roomShot(
+      "room-never", ControlRoom(host: "harbor-mini", readAt: nil, trouble: .unreachable, center: .init(id: ".", name: ""), teams: []), folder)
     shot("only-active", false, folder) { $0.mode = .panel; $0.onlyActive = true }
     shot("picture", false, folder) { $0.mode = .panel; $0.route = .picture(SessionID(raw: "s3")) }
     if let tiled = Demo.snapshot.sessions.first(where: { $0.avatar.picture?.tile != nil }) {
@@ -265,6 +320,30 @@ enum Renderer {
     }
     window.orderOut(nil)
     backdrop.orderOut(nil)
+  }
+
+  /// The control room is an ordinary window. Here it has no frame, so only its content shows.
+  private static func roomShot(_ name: String, _ room: ControlRoom, _ folder: URL, size: CGSize = ControlRoomView.usual) {
+    let store = HuddleStore(broker: DemoBroker(Demo.snapshot))
+    var snapshot = Demo.snapshot
+    snapshot.controlRoom = room
+    store.apply(snapshot)
+    let window = FloatingWindow()
+    let host = NSHostingView(rootView: ControlRoomView(store: store))
+    host.sizingOptions = []
+    window.contentView = host
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.level = .behindEverything
+    window.ignoresMouseEvents = true
+    let screen = NSScreen.screens.last!.frame
+    window.setFrame(CGRect(x: screen.minX, y: screen.maxY - size.height, width: size.width, height: size.height), display: true)
+    window.orderFrontRegardless()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+    if let image = capture([window], window.frame, screenTop: NSScreen.screens[0].frame.maxY) {
+      try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+        .write(to: folder.appending(path: "\(name).png"))
+    }
+    window.orderOut(nil)
   }
 
   private typealias Capture = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?

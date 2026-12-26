@@ -474,8 +474,10 @@ public actor Broker: HuddleBroker {
   private func room() -> ControlRoom? {
     guard let settings = avatars.config.controlRoom else { return nil }
     let other = others[settings.host]
+    // After this Mac has slept no look has failed yet, and what is here can be hours old.
+    let isOld = other?.room.map { Date().timeIntervalSince($0.at) > options.idlePoll + 15 } ?? false
     let trouble: ControlRoom.Trouble? = if case .unreachable = other?.contact { .unreachable }
-      else { other?.teamsAreMissing == true ? .unreadable : nil }
+      else { other?.teamsAreMissing == true ? .unreadable : isOld ? .unreachable : nil }
     let agents = other?.room?.look.agents ?? []
     let rows = mergeSessions(
       agents: [], remote: agents, desktop: other?.room?.desktop ?? [:], transcripts: other?.room?.look.transcripts ?? [:],

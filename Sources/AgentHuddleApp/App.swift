@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var store: HuddleStore!
   private var windowController: WindowController!
   private var statusIcon: StatusIcon!
+  private var controlRoom: ControlRoomWindow!
   private var terminator: DispatchSourceSignal?
 
   init(demo: Bool) { self.demo = demo }
@@ -43,22 +44,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch { showStartFailure(error) }
       }
     }
-    NSApp.mainMenu = editMenu()
+    NSApp.mainMenu = mainMenu()
     quitOnSignal()
+    controlRoom = ControlRoomWindow(store: store)
     let icon = StatusIcon(store: store, quit: { [weak self] in self?.quit() })
     statusIcon = icon
     windowController = WindowController(store: store) { [weak icon] in icon?.frame }
     icon.onMove = { [weak self] in self?.windowController.refresh() }
     store.onChange = { [weak self] in self?.refresh() }
+    store.onShowRoom = { [weak self] in self?.controlRoom.bringToFront() }
     refresh()
     Task { await store.follow() }
   }
 
-  /// Opening the app again is the way back when the menu bar is too full to show the icon.
+  /// Opening the app again is the way back when the menu bar is too full to show the icon. A click in the Dock, where the
+  /// app is only while the control room is open, means that window.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    store.setBarOpen(true)
+    if store.roomOpen { controlRoom.bringToFront() } else { store.setBarOpen(true) }
     return false
   }
+
+  @objc private func quitChosen() { quit() }
 
   /// Gives open requests back to Claude and ends the app. `terminate` alone would hang when it is called from the main
   /// queue: it then waits for `stop()`, which needs that same queue.
@@ -83,12 +89,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func refresh() {
     statusIcon.refresh()
     windowController.refresh()
+    controlRoom.refresh()
     // Before the first snapshot the look is only the standard one, not the owner's.
     if !demo, store.snapshot.revision > 0 { FinderIcon.apply(store.snapshot.look) }
   }
 
-  /// Never visible in an app without a Dock icon, but Command-V in a text field works only through a menu.
-  private func editMenu() -> NSMenu {
+  /// Visible only while the control room is open, but Command-V in a text field works only through a menu.
+  private func mainMenu() -> NSMenu {
+    let app = NSMenu()
+    app.addItem(withTitle: "ซ่อน", action: #selector(NSApplication.hide), keyEquivalent: "h")
+    app.addItem(withTitle: "ออก", action: #selector(quitChosen), keyEquivalent: "q").target = self
+    let window = NSMenu(title: "Window")
+    window.addItem(withTitle: "ปิดหน้าต่าง", action: #selector(NSWindow.performClose), keyEquivalent: "w")
+    window.addItem(withTitle: "ย่อหน้าต่าง", action: #selector(NSWindow.performMiniaturize), keyEquivalent: "m")
     let edit = NSMenu(title: "Edit")
     edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
     edit.addItem(withTitle: "Cut", action: #selector(NSText.cut), keyEquivalent: "x")
@@ -96,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     edit.addItem(withTitle: "Paste", action: #selector(NSText.paste), keyEquivalent: "v")
     edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
     let main = NSMenu()
-    main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+    for menu in [app, edit, window] { main.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu }
     return main
   }
 
