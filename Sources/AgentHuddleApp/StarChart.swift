@@ -22,7 +22,10 @@ struct StarChart: Equatable {
   static let mostTeams = 4
   /// The room that a name takes, under the picture.
   static let label = CGSize(width: 100, height: 38)
-  static let teamLabel = CGSize(width: 184, height: 42)
+  /// The name of the team and up to two lines about who is not drawn.
+  static let teamLabel = CGSize(width: 184, height: 54)
+  /// One line under the name of the centre.
+  static let centerNote = CGSize(width: 150, height: 18)
   static let gap: CGFloat = 4
 
   let center: CGPoint
@@ -39,11 +42,12 @@ struct StarChart: Equatable {
   private static func headSize(_ dense: Bool) -> CGFloat { dense ? 52 : 60 }
   private static func centerSize(_ dense: Bool) -> CGFloat { dense ? 64 : 80 }
 
-  /// `teams` holds the weight of every member. Whether all are drawn depends only on how many there are, so the chart
+  /// `teams` holds the weight of every member, and `heads` that of everything else in each team. Whether all are drawn depends only on how many there are, so the chart
   /// does not change its shape when somebody starts to work.
-  init(_ teams: [[Weight]], in size: CGSize) {
+  init(_ teams: [[Weight]], heads: [Weight] = [], in size: CGSize) {
     let urgent = teams.indices.sorted {
-      let (one, other) = (teams[$0].max() ?? .resting, teams[$1].max() ?? .resting)
+      func weight(_ team: Int) -> Weight { max(teams[team].max() ?? .resting, heads.indices.contains(team) ? heads[team] : .resting) }
+      let (one, other) = (weight($0), weight($1))
       return one == other ? $0 < $1 : one > other
     }
     let drawn = urgent.prefix(Self.mostTeams).sorted()
@@ -82,7 +86,7 @@ struct StarChart: Equatable {
   private static func fill(
     _ teams: [(index: Int, members: [Int])], _ places: Places, in size: CGSize, dense: Bool, mayLeaveOut: Bool
   ) -> [Team]? {
-    var taken = [box(places.center, centerSize(dense), label)]
+    var taken = centerBoxes(places.center, dense)
     for (slot, _) in teams.enumerated() { taken += headBoxes(places.heads[slot], dense) }
     if clash(taken, [], in: size) && !mayLeaveOut { return nil }
     var result: [Team] = []
@@ -129,6 +133,11 @@ struct StarChart: Equatable {
     CGRect(x: point.x - label.width / 2, y: point.y - picture / 2, width: label.width, height: picture + gap + label.height)
   }
 
+  private static func centerBoxes(_ point: CGPoint, _ dense: Bool) -> [CGRect] {
+    let person = box(point, centerSize(dense), label)
+    return [person, CGRect(x: point.x - centerNote.width / 2, y: person.maxY, width: centerNote.width, height: centerNote.height)]
+  }
+
   private static func headBoxes(_ point: CGPoint, _ dense: Bool) -> [CGRect] {
     let person = box(point, headSize(dense), label)
     return [person, CGRect(x: point.x - teamLabel.width / 2, y: person.maxY, width: teamLabel.width, height: teamLabel.height)]
@@ -146,7 +155,7 @@ struct StarChart: Equatable {
 
   /// Everything that shows a name, for the tests.
   var boxes: [CGRect] {
-    [Self.box(center, centerSize, Self.label)] + teams.flatMap { team in
+    Self.centerBoxes(center, isDense) + teams.flatMap { team in
       Self.headBoxes(team.head, isDense) + team.members.map { Self.box($0.at, memberSize, Self.label) }
     }
   }

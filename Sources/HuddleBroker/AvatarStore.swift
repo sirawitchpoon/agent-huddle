@@ -94,15 +94,17 @@ struct AvatarStore {
     return AvatarConfig.Picture(file: file, crop: picture.crop, tile: picture.tile)
   }
 
-  /// Starts from the file as it is now, because the owner edits it by hand as well. One that cannot be understood is kept
-  /// under another name before a new one takes its place.
+  /// Starts from the file as it is now, because the owner edits it by hand as well. What only the owner writes goes back
+  /// as it was, also when it makes no sense to us. A file that cannot be understood at all is kept under another name
+  /// before a new one takes its place.
   private mutating func change(_ edit: (inout AvatarConfig) -> Void) throws {
     let saved = Self.read(paths.config)
     var changed = saved ?? config
     edit(&changed)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    let data = try encoder.encode(changed)
+    var object = saved == nil ? [:] : (try? Data(contentsOf: paths.config)).flatMap(parseObject) ?? [:]
+    let ours = parseObject(try JSONEncoder().encode(changed)) ?? [:]
+    for key in AvatarConfig.CodingKeys.allCases where key != .controlRoom && key != .gateLog { object[key.rawValue] = ours[key.rawValue] }
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     try createPrivateFolder(paths.support)
     if saved == nil, FileManager.default.fileExists(atPath: paths.config.path) {
       let kept = "config-unreadable-\(Int(Date().timeIntervalSince1970 * 1000)).json"

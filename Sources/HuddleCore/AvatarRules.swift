@@ -128,6 +128,13 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
   public var hosts: [String]
   /// Set by hand, see `ControlRoomSettings`.
   public var controlRoom: ControlRoomSettings?
+  /// There is something under that name, but nothing that can be used.
+  public private(set) var controlRoomIsUnusable = false
+
+  package enum CodingKeys: String, CodingKey, CaseIterable {
+    case defaultPicture, byFolder, bySession, appName, appPicture, gateLog, hosts, controlRoom
+  }
+
   public init(
     defaultPicture: Picture? = nil, byFolder: [String: Picture] = [:], bySession: [String: Picture] = [:],
     appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil, hosts: [String] = [],
@@ -149,12 +156,13 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     init(from decoder: any Decoder) throws { name = try? decoder.singleValueContainer().decode(String.self) }
   }
 
-  /// Files from before there were pictures for sessions have no `bySession`, and older ones have no `hosts`. A host that
+  /// Files from before there were pictures for sessions have no `bySession`, older ones have no `hosts`, and one that the
+  /// owner made by hand may have nothing but the part that was needed. A host that
   /// cannot be used costs that host, not the whole file.
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     defaultPicture = try values.decodeIfPresent(Picture.self, forKey: .defaultPicture)
-    byFolder = try values.decode([String: Picture].self, forKey: .byFolder)
+    byFolder = try values.decodeIfPresent([String: Picture].self, forKey: .byFolder) ?? [:]
     bySession = try values.decodeIfPresent([String: Picture].self, forKey: .bySession) ?? [:]
     appName = try values.decodeIfPresent(String.self, forKey: .appName)
     appPicture = try values.decodeIfPresent(Picture.self, forKey: .appPicture)
@@ -162,6 +170,7 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     hosts = ((try? values.decode([HostEntry].self, forKey: .hosts)) ?? [])
       .compactMap(\.name).filter(isHostName).withoutRepeats
     controlRoom = try? values.decode(ControlRoomSettings.self, forKey: .controlRoom)
+    controlRoomIsUnusable = controlRoom == nil && values.contains(.controlRoom)
   }
 }
 

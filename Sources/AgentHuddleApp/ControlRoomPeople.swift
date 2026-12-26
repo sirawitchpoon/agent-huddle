@@ -82,11 +82,16 @@ extension ControlRoom.Member {
     if case .quiet(let since) = state { "เงียบ \(span(from: since, to: now))" } else { look.word }
   }
 
-  func help(at now: Date) -> String {
-    let when: String? = switch state {
-    case .broken(let at), .done(let at): "เมื่อ \(span(from: at, to: now))ก่อน"
+  /// Since when it is done, or broken.
+  var endedAt: Date? {
+    switch state {
+    case .broken(let at), .done(let at): at
     default: nil
     }
+  }
+
+  func help(at now: Date) -> String {
+    let when = endedAt.map { "เมื่อ \(span(from: $0, to: now))ก่อน" }
     return [[name, words(at: now), when].compactMap(\.self).joined(separator: " "), task.map { "งาน: \($0)" }, role]
       .compactMap(\.self).joined(separator: "\n")
   }
@@ -94,7 +99,7 @@ extension ControlRoom.Member {
 
 /// How long that is, in one unit.
 func span(from start: Date, to end: Date) -> String {
-  let seconds = max(0, end.timeIntervalSince(start))
+  let seconds = min(max(0, end.timeIntervalSince(start)), 86400 * 9999)
   return switch seconds {
   case ..<60: "ไม่ถึงนาที"
   case ..<3600: "\(Int(seconds / 60)) นาที"
@@ -114,6 +119,8 @@ struct PersonMark: View {
   /// What shows is no longer known to be true, so nothing shines.
   let isPast: Bool
   let size: CGFloat
+  /// Read away from the main thread, because a dozen large pictures would hold up the floating window as well.
+  @State private var loaded: Artwork?
 
   var body: some View {
     ZStack {
@@ -125,12 +132,15 @@ struct PersonMark: View {
     .shadow(color: glow, radius: size * 0.2)
     .overlay(alignment: look == .waiting ? .topTrailing : .bottomTrailing) { badge }
     .accessibilityHidden(true)
+    .task(id: picture) {
+      if let picture { loaded = await PictureCache.load(picture) } else { loaded = nil }
+    }
   }
 
   private var isDim: Bool { isPast || look.isDim }
 
   @ViewBuilder private var face: some View {
-    if let picture, let artwork = PictureCache.artwork(at: picture) {
+    if let picture, let artwork = loaded ?? PictureCache.cached(picture) {
       Image(nsImage: artwork.image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
         .frame(width: size, height: size).clipShape(Circle())
         .saturation(isPast ? 0.25 : 1).opacity(isDim ? 0.6 : 1)

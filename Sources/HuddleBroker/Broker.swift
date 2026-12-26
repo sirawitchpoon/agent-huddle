@@ -18,6 +18,8 @@ public actor Broker: HuddleBroker {
     public var hostRetention: TimeInterval = 60
     /// How soon a computer that failed is tried again while somebody looks at its control room.
     public var roomRetry: TimeInterval = 15
+    /// How long one look at another computer may take.
+    public var hostPatience: TimeInterval = 10
     public init() {}
   }
 
@@ -42,8 +44,10 @@ public actor Broker: HuddleBroker {
     var agents: [AgentEntry] = []
     var desktop: [SessionID: DesktopEntry] = [:]
     var transcripts: [SessionID: TranscriptState] = [:]
-    /// The last look that brought the teams, with the sessions as they were then.
-    var room: (look: HostPoller.Look, desktop: [SessionID: DesktopEntry], at: Date)?
+    /// From the last look that brought the teams.
+    var room: ControlRoom?
+    var brokenWork: BrokenWork = [:]
+    var unreadableRecords = 0
     var teamsAreMissing = false
   }
 
@@ -131,7 +135,7 @@ public actor Broker: HuddleBroker {
 
   /// One look at the sessions without opening the socket.
   public func list() async -> [Session] {
-    for name in avatars.config.hosts { others[name] = Other(poller: HostPoller(host: name, ssh: paths.ssh), task: nil) }
+    for name in avatars.config.hosts { others[name] = Other(poller: poller(for: name), task: nil) }
     await withTaskGroup { group in
       for (name, other) in others {
         group.addTask {
@@ -150,11 +154,11 @@ public actor Broker: HuddleBroker {
 
   /// One look at the teams without opening the socket. Nil when the owner has set up no control room.
   public func teams() async -> (room: ControlRoom, unreadable: Int)? {
-    guard let host = avatars.config.controlRoom?.host else { return nil }
-    let poller = HostPoller(host: host, ssh: paths.ssh)
+    guard let host = avatars.config.controlRoom?.host else { return room().map { ($0, 0) } }
+    let poller = poller(for: host)
     others[host] = Other(poller: poller, task: nil)
     _ = await look(at: host, with: poller)
-    return room().map { ($0, others[host]?.room?.look.teams?.unreadable ?? 0) }
+    return room().map { ($0, others[host]?.unreadableRecords ?? 0) }
   }
 
   /// How well each source can be read. Counts only: the sources hold private work.
@@ -175,7 +179,7 @@ public actor Broker: HuddleBroker {
     let states = await tailer.read(ids)
     var hosts: [(name: String, sessions: Int?)] = []
     for name in avatars.config.hosts {
-      hosts.append((name, await HostPoller(host: name, ssh: paths.ssh).look()?.agents.count))
+      hosts.append((name, await poller(for: name).look()?.agents.count))
     }
     return Diagnosis(
       sessions: listed?.count, desktopFiles: await desktopIndex.fileCount(),
@@ -395,6 +399,10 @@ public actor Broker: HuddleBroker {
     (avatars.config.hosts + [avatars.config.controlRoom?.host].compactMap(\.self)).withoutRepeats
   }
 
+  private func poller(for host: String) -> HostPoller {
+    HostPoller(host: host, ssh: paths.ssh, patience: options.hostPatience)
+  }
+
   /// Brings what is watched in line with the settings. A computer that was switched off is forgotten at once.
   private func watchHosts() {
     let wanted = watchedHosts
@@ -403,7 +411,7 @@ public actor Broker: HuddleBroker {
       others[name] = nil
     }
     for name in wanted where others[name] == nil {
-      let poller = HostPoller(host: name, ssh: paths.ssh)
+      let poller = poller(for: name)
       others[name] = Other(poller: poller, task: Task { await watch(name, with: poller) })
     }
   }
@@ -462,36 +470,56 @@ public actor Broker: HuddleBroker {
     }
     let files = await otherDesktopIndex.find(Set(found.agents.map(\.id)))
     try? avatars.adopt(files.mapValues(\.localID))
+    var built: (room: ControlRoom, broken: BrokenWork)?
+    if let settings, let teams = found.teams, !teams.isForeign {
+      built = await Self.build(settings, teams, found, files, broken: others[name]?.brokenWork ?? [:], people: paths.people)
+    }
     return update {
       ($0.contact, $0.heardAt) = (.ok, Date())
       ($0.agents, $0.desktop, $0.transcripts) = (found.agents, files, found.transcripts)
-      if found.teams != nil { $0.room = (found, files, Date()) }
-      $0.teamsAreMissing = root != nil && found.teams == nil
+      if let built { ($0.room, $0.brokenWork) = built }
+      $0.unreadableRecords = found.teams?.unreadable ?? 0
+      $0.teamsAreMissing = root != nil && built == nil
+    }
+  }
+
+  /// Away from the broker, because another computer decides how much there is to do, and a request must not wait for that.
+  @concurrent private static func build(
+    _ settings: ControlRoomSettings, _ teams: TeamReport, _ look: HostPoller.Look, _ desktop: [SessionID: DesktopEntry],
+    broken: BrokenWork, people: URL
+  ) async -> (room: ControlRoom, broken: BrokenWork) {
+    let sessions = mergeSessions(
+      agents: [], remote: look.agents, desktop: desktop, transcripts: look.transcripts, requests: [], requestCwds: [:]
+    ) { _, _, _ in (.initials(""), nil) }
+    return controlRoom(settings, teams, agents: look.agents, sessions: sessions, broken: broken, now: Date()) {
+      personPicture($0, in: people)
     }
   }
 
   /// The teams as the last look that brought them left them. After a look that failed nothing in them moves on.
   private func room() -> ControlRoom? {
-    guard let settings = avatars.config.controlRoom else { return nil }
+    func empty(_ host: String, _ trouble: ControlRoom.Trouble? = nil) -> ControlRoom {
+      ControlRoom(host: host, readAt: nil, trouble: trouble, center: ControlRoom.Team(id: ".", name: ""), teams: [])
+    }
+    guard let settings = avatars.config.controlRoom else {
+      return avatars.config.controlRoomIsUnusable ? empty("", .settings) : nil
+    }
     let other = others[settings.host]
+    var room = other?.room ?? empty(settings.host)
     // After this Mac has slept no look has failed yet, and what is here can be hours old.
-    let isOld = other?.room.map { Date().timeIntervalSince($0.at) > options.idlePoll + 15 } ?? false
-    let trouble: ControlRoom.Trouble? = if case .unreachable = other?.contact { .unreachable }
+    let isOld = room.readAt.map { Date().timeIntervalSince($0) > options.idlePoll + options.hostPatience + 5 } ?? false
+    room.trouble = if case .unreachable = other?.contact { .unreachable }
       else { other?.teamsAreMissing == true ? .unreadable : isOld ? .unreachable : nil }
-    let agents = other?.room?.look.agents ?? []
-    let rows = mergeSessions(
-      agents: [], remote: agents, desktop: other?.room?.desktop ?? [:], transcripts: other?.room?.look.transcripts ?? [:],
-      requests: [], requestCwds: [:], picture: avatars.shown)
-    return controlRoom(
-      settings, other?.room?.look.teams, agents: agents, sessions: rows, readAt: other?.room?.at, trouble: trouble,
-      now: trouble == nil ? Date() : other?.room?.at ?? Date(), picture: personPicture)
+    return room
   }
 
   /// The name comes from another computer, and only a plain one may become part of a path.
-  private func personPicture(_ name: String) -> URL? {
-    guard name.wholeMatch(of: /[\p{L}\p{N}_-]{1,64}/) != nil else { return nil }
-    return ["png", "jpg", "jpeg", "heic", "webp"].lazy.map { self.paths.people.appending(path: "\(name).\($0)") }
-      .first { FileManager.default.fileExists(atPath: $0.path) }
+  private static func personPicture(_ name: String, in people: URL) -> URL? {
+    let kinds = ["png", "jpg", "jpeg", "heic", "webp"]
+    // The owner may have written the whole name of the file into the settings.
+    let plain = kinds.first { name.lowercased().hasSuffix("." + $0) }.map { String(name.dropLast($0.count + 1)) } ?? name
+    guard plain.wholeMatch(of: /[\p{L}\p{M}\p{N}_-]{1,64}/) != nil else { return nil }
+    return kinds.lazy.map { people.appending(path: "\(plain).\($0)") }.first { FileManager.default.fileExists(atPath: $0.path) }
   }
 
   private func room(of session: SessionID) -> DesktopEntry? {

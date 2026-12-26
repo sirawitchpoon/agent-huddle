@@ -178,11 +178,12 @@ actor DemoBroker: HuddleBroker {
     func member(_ id: String, _ role: String, _ state: MemberState = .idle, _ task: String? = nil) -> ControlRoom.Member {
       ControlRoom.Member(id: id, role: role, state: calm ? .idle : state, task: calm ? nil : task)
     }
-    func team(_ id: String, _ name: String, _ head: String, _ session: Session?, moved: Double, _ members: [ControlRoom.Member], helpers: Int = 0)
+    func team(_ id: String, _ name: String, _ head: String, _ session: Session?, moved: Double, _ members: [ControlRoom.Member], helpers: Int = 0,
+      more: [Session] = [])
       -> ControlRoom.Team
     {
       ControlRoom.Team(
-        id: id, name: name, headName: head, head: session, sessions: [session].compactMap(\.self),
+        id: id, name: name, headName: head, head: session, sessions: [session].compactMap(\.self) + (calm ? [] : more),
         movedAt: session.map { [$0.id: ago(moved)] } ?? [:], members: members, helpers: calm ? 0 : helpers)
     }
     var all = [
@@ -197,13 +198,13 @@ actor DemoBroker: HuddleBroker {
       team("signal", "ทีมสัญญาณ", "Ansel", session("signal", "รวมคำตอบสัมภาษณ์", calm ? .idle : .working), moved: calm ? 200 : 1, [
         member("veda", "ฟังผู้ใช้", .working, "สรุปสัมภาษณ์ชาวประมง 5 คน"), member("rook", "ตรวจข้อเท็จจริง"), member("pia", "ทำสไลด์"),
         member("corin", "หาข้อมูลตลาด", .done(at: ago(11)), "เทียบแอปคล้ายกัน 7 ตัว"), member("wren", "ค้านข้อเสนอ"), member("lio", "ตามงานค้าง"),
-      ], helpers: 2),
+      ], helpers: 2, more: [session("signal/slides", "จัดหน้าสไลด์", .working)]),
       team("quay", "ทีมท่าเรือ", "Orin", session("quay", "จัดตารางเรือเข้า", .working), moved: 1,
         ["aldo", "bela", "cato", "dara", "esme", "finn", "gita"].map { member($0, "", $0 == "bela" ? .working : .idle) }),
       team("beacon", "ทีมประภาคาร", "Saba", nil, moved: 0, ["hugo", "ines", "joss", "kaya", "lumi"].map { member($0, "") }),
       team("wave", "ทีมคลื่น", "Teo", session("wave", "วัดคลื่น", .working), moved: 1,
         ["moss", "nilo", "opal", "perl", "quin", "rhea", "sol", "tarn", "ula"].map { member($0, "", $0 == "opal" || $0 == "sol" ? .working : .idle) }),
-      team("wind", "ทีมลม", "Yara", nil, moved: 0, ["vito", "wynn", "xara", "yule"].map { member($0, "") }),
+      team("wind", "ทีมลม", "Yara", session("wind", "เลือกทิศใบเรือ", calm ? .idle : .waiting("input needed")), moved: calm ? 500 : 9, ["vito", "wynn", "xara", "yule"].map { member($0, "") }),
     ]
     all = Array(all.prefix(teams))
     let center = team(".", "งานทั้งหมด", "Haven", session("base", "ดูภาพรวมทุกทีม", .idle), moved: calm ? 400 : 6, [])
@@ -247,6 +248,9 @@ enum Renderer {
     roomShot("room-calm", Demo.room(calm: true), folder)
     roomShot("room-crowd", Demo.room(teams: 6), folder)
     roomShot("room-small", Demo.room(teams: 4), folder, size: ControlRoomView.smallest)
+    roomShot("room-crowd-off", Demo.room(teams: 6, trouble: .unreadable), folder)
+    roomShot(
+      "room-settings", ControlRoom(host: "", readAt: nil, trouble: .settings, center: .init(id: ".", name: ""), teams: []), folder)
     roomShot("room-first", ControlRoom(host: "harbor-mini", readAt: nil, center: .init(id: ".", name: ""), teams: []), folder)
     roomShot(
       "room-never", ControlRoom(host: "harbor-mini", readAt: nil, trouble: .unreachable, center: .init(id: ".", name: ""), teams: []), folder)

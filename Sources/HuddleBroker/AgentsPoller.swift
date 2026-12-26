@@ -18,10 +18,12 @@ struct AgentsPoller: Sendable {
   }
 }
 
-/// Everything the program prints, or nil when it fails, is not done in time or prints more than `limit` bytes. It is
+/// Everything the program prints, or nil when it fails, is not done in time or prints more than `limit` bytes. With
+/// `keepsWhatCame` a program that is late or fails in the end still gives what it printed until then. It is
 /// killed at once when the task that waits for it is cancelled, so nothing is left running after the app has quit.
 func run(
-  _ tool: URL, _ arguments: [String], _ environment: [String: String], input: Data? = nil, timeout: Double, limit: Int = .max
+  _ tool: URL, _ arguments: [String], _ environment: [String: String], input: Data? = nil, timeout: Double,
+  keepsWhatCame: Bool = false, limit: Int = .max
 ) async -> Data? {
   let child = Child()
   return await withTaskCancellationHandler {
@@ -45,10 +47,11 @@ func run(
         process.standardError = FileHandle.nullDevice
         guard child.start(process) else { return continuation.resume(returning: nil) }
         let deadline = Date(timeIntervalSinceNow: timeout)
-        let data = read(output.fileHandleForReading.fileDescriptor, from: process, until: deadline, limit: limit)
+        let data = read(
+          output.fileHandleForReading.fileDescriptor, from: process, until: deadline, keepsWhatCame: keepsWhatCame, limit: limit)
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit()
-        continuation.resume(returning: process.terminationStatus == 0 ? data : nil)
+        continuation.resume(returning: process.terminationStatus == 0 || keepsWhatCame ? data : nil)
       }
     }
   } onCancel: {
@@ -79,7 +82,7 @@ private final class Child: Sendable {
 
 /// Everything the process prints, or nil at the deadline. Waiting for the end of the stream alone is not enough: a
 /// child process that inherited the pipe can keep it open long after `claude` has finished.
-private func read(_ fd: Int32, from process: Process, until deadline: Date, limit: Int) -> Data? {
+private func read(_ fd: Int32, from process: Process, until deadline: Date, keepsWhatCame: Bool, limit: Int) -> Data? {
   var data = Data()
   var chunk = [UInt8](repeating: 0, count: 65536)
   while Date() < deadline {
@@ -96,5 +99,5 @@ private func read(_ fd: Int32, from process: Process, until deadline: Date, limi
     }
   }
   while process.isRunning && Date() < deadline { usleep(10_000) }
-  return process.isRunning || Date() >= deadline ? nil : data
+  return !keepsWhatCame && (process.isRunning || Date() >= deadline) ? nil : data
 }

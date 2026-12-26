@@ -14,10 +14,12 @@ import Testing
   }
 
   /// `ago` holds the minutes since each of the sessions last wrote something.
-  private func room(_ sessions: [(Session, ago: Double?)], trouble: ControlRoom.Trouble? = nil) -> ControlRoom {
+  private func room(
+    _ sessions: [(Session, ago: Double?)], members: [ControlRoom.Member] = [], trouble: ControlRoom.Trouble? = nil
+  ) -> ControlRoom {
     var moved: [SessionID: Date] = [:]
     for (session, ago) in sessions { moved[session.id] = ago.map { now.addingTimeInterval(-$0 * 60) } }
-    let team = ControlRoom.Team(id: "map", name: "Map", head: sessions.first?.0, sessions: sessions.map(\.0), movedAt: moved)
+    let team = ControlRoom.Team(id: "map", name: "Map", head: sessions.first?.0, sessions: sessions.map(\.0), movedAt: moved, members: members)
     return ControlRoom(host: "harbor", readAt: now, trouble: trouble, center: .init(id: ".", name: "work"), teams: [team])
   }
 
@@ -33,6 +35,33 @@ import Testing
     #expect(ended.ended.map(\.session.title) == ["a"] && ended.headline == "ไม่มีคำขอค้างอยู่")
     #expect(RoomNews(room([(session("b", .idle), 61)])).headline == "ไม่มีอะไรรอคุณ")
   }
+
+  /// A background session is done or failed where any other one is idle.
+  @Test(arguments: [SessionState.done, .failed]) func aBackgroundSessionCanEndWithAQuestionToo(state: SessionState) {
+    let news = RoomNews(room([(session("a", state), 1)]))
+    #expect(news.ended.count == 1 && news.headline == "ไม่มีคำขอค้างอยู่")
+  }
+
+  @Test func workThatBrokeOffIsListedTheLastOneFirst() {
+    func member(_ id: String, _ ago: Double) -> ControlRoom.Member { .init(id: id, state: .broken(at: now.addingTimeInterval(-ago))) }
+    let news = RoomNews(room([], members: [member("old", 900), .init(id: "fine", state: .working), member("new", 60)]))
+    #expect(news.broken.map(\.member.id) == ["new", "old"])
+  }
+
+  /// Three sessions in one team and helpers: the chart has one head, and the rest is told in words.
+  @Test func whoeverHasNoPlaceOnTheChartIsCounted() {
+    let head = session("a", .idle)
+    let members = [ControlRoom.Member(id: "m", state: .working), .init(id: "n"), .init(id: "o", state: .done(at: now))]
+    let team = ControlRoom.Team(
+      id: "map", name: "Map", head: head, sessions: [head, session("b", .working), session("c", .waiting("x")), session("d", .working)],
+      members: members, helpers: 2)
+    #expect(team.uncounted(drawn: [0]) == ["เสร็จ 1", "ว่าง 1", "ผู้ช่วย 2", "ห้องอื่น รอคุณ 1 ทำงาน 2"])
+    #expect(team.uncounted(drawn: [0, 1, 2]).count == 2 && team.weight == .trouble)
+    #expect(ControlRoom.Team(id: ".", name: "work", head: head, sessions: [head]).uncounted(drawn: []).isEmpty)
+  }
+
+  @Test(arguments: [(0, "ไม่ถึงนาที"), (3599, "59 นาที"), (7200, "2 ชั่วโมง"), (1e300, "9999 วัน"), (-1e300, "ไม่ถึงนาที")] as [(Double, String)])
+  func anAgeIsAlwaysWords(seconds: Double, words: String) { #expect(span(from: now, to: now.addingTimeInterval(seconds)) == words) }
 
   @Test(arguments: [ControlRoom.Trouble.unreachable, .unreadable]) func whatIsPastIsSaidAsPast(trouble: ControlRoom.Trouble) {
     let then = clock(now)
@@ -83,6 +112,9 @@ extension ClickTests {
     #expect(words.contains("Tovan ทำงาน") == (trouble == nil) && words.contains("Tovan ตอนนั้นทำงาน") == (trouble != nil))
     #expect(words.contains("Mira รอคุณ") == (trouble == nil))
     #expect(words.contains { $0.hasPrefix("ไม่รู้ว่าตอนนี้มีอะไรรอคุณไหม") } == (trouble != nil))
+    #expect(words.contains("อีก: ผู้ช่วย 2 · ห้องอื่น ทำงาน 1") == (trouble == nil))
+    #expect(words.contains("ตอนนั้นอีก: ผู้ช่วย 2 · ห้องอื่น ทำงาน 1") == (trouble != nil))
+    #expect(words.contains("พัง 1 งาน") == (trouble == nil) && words.contains("ดึงตารางน้ำจากสถานีวัด"))
     // It was 14 minutes when that was read, and it does not grow.
     #expect(words.contains("Bram \(trouble == nil ? "" : "ตอนนั้น")เงียบ 14 นาที"))
   }
@@ -93,6 +125,19 @@ extension ClickTests {
     #expect(reading.contains("กำลังอ่านจาก harbor…") && !reading.contains { $0.contains("ไม่มีอะไรรอคุณ") })
     let never = try await shown(ControlRoom(host: "harbor", readAt: nil, trouble: .unreachable, center: empty, teams: []))
     #expect(never.contains { $0.contains("ยังไม่เคยอ่านได้") } && !never.contains { $0.contains("ไม่มีอะไรรอคุณ") })
+  }
+
+  @Test func settingsThatCannotBeUsedAreExplained() async throws {
+    let words = try await shown(ControlRoom(host: "", readAt: nil, trouble: .settings, center: .init(id: ".", name: ""), teams: []))
+    #expect(words.contains { $0.hasPrefix("ใช้ค่าตั้งห้องควบคุมไม่ได้") && $0.contains("config.json") })
+    #expect(!words.contains { $0.contains("ไม่มีอะไรรอคุณ") || $0.contains("กำลังอ่าน") })
+  }
+
+  /// A team whose head waits is drawn before the ones that rest, and what has no place there still says it waits.
+  @Test func aHeadThatWaitsHasItsPlace() async throws {
+    let words = try await shown(Demo.room(teams: 6))
+    #expect(words.contains("Yara รอคุณ") && words.contains("2 เรื่องรอคุณ"))
+    #expect(words.contains { $0.contains("ทีมประภาคาร") && $0.contains("ยังไม่เปิดห้อง") && $0.contains("ว่าง 5") })
   }
 
   /// Everything a screen reader would read out.

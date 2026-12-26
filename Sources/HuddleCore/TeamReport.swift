@@ -24,40 +24,59 @@ public struct TeamReport: Sendable, Equatable {
   }
 
   public struct Folder: Sendable, Equatable {
-    /// Below the root, or `.` for the root itself.
+    /// Below the root.
     public let path: String
     public var members: [Member] = []
     public var records: [Record] = []
-    /// When something was last written about each session.
-    public var movedAt: [SessionID: Date] = [:]
   }
 
   public let root: String
   public let folders: [Folder]
+  /// When something was last written about each session that is listed there. One without a transcript is missing: nothing
+  /// was ever said in it.
+  public let movedAt: [SessionID: Date]
   /// How many records are there but make no sense to us.
   public let unreadable: Int
   /// What to add to a time of that computer to get one of ours.
   public let clockOffset: TimeInterval
 
-  /// That computer may be broken or worse, and the broker goes through all of this for every snapshot.
-  private static let most = (folders: 60, members: 60, records: 1000, text: 300)
+  /// Claude no longer writes the records the way we know them.
+  public var isForeign: Bool { unreadable >= 3 && folders.allSatisfy(\.records.isEmpty) }
+
+  /// That computer may be broken or worse.
+  private static let most = (folders: 60, members: 60, records: 1000, text: 300, path: 1000)
+
+  /// The same record can lie in several folders, and only one of them is right.
+  private struct Copy {
+    let folder: Int
+    let cwd: String
+    var record: Record
+  }
 
   /// Reads the lines that `teamScript` prints. Nil when the end is missing, because then some teams may be missing too.
   public static func parse(_ data: Data, receivedAt: Date) -> TeamReport? {
     var root: String?
     var offset: TimeInterval?
     var folders: [Folder] = []
+    var keys: [String] = []
+    var isFolderOpen = false
     var header: [String]?
+    var movedAt: [SessionID: Date] = [:]
     var finished: Set<String> = []
-    var seen: Set<String> = []
-    var unreadable = 0
+    var copies: [String: [Copy]] = [:]
+    var unreadable: Set<String> = []
     var isWhole = false
 
     func closeHeader() {
-      if let lines = header, let member = member(from: lines), let last = folders.indices.last,
+      if let lines = header, let member = member(from: lines), isFolderOpen, let last = folders.indices.last,
         folders[last].members.count < most.members, !folders[last].members.contains(where: { $0.name == member.name })
       { folders[last].members.append(member) }
       header = nil
+    }
+    func time(_ text: String) -> Date? {
+      // Whole seconds of this century. Anything else would only do harm further on.
+      guard let offset, let seconds = Int(text), (946_684_800..<4_102_444_800).contains(seconds) else { return nil }
+      return Date(timeIntervalSince1970: TimeInterval(seconds) + offset)
     }
     for line in data.split(separator: UInt8(ascii: "\n")) {
       if line.first == UInt8(ascii: "|") {
@@ -65,46 +84,67 @@ public struct TeamReport: Sendable, Equatable {
         continue
       }
       closeHeader()
-      let fields = line.split(separator: UInt8(ascii: "\t"), maxSplits: 6, omittingEmptySubsequences: false)
-      let text = fields.map { String(decoding: $0, as: UTF8.self) }
-      func time(_ index: Int) -> Date? {
-        guard let offset, text.indices.contains(index), let seconds = TimeInterval(text[index]) else { return nil }
-        return Date(timeIntervalSince1970: seconds + offset)
+      /// The last field may hold tabs of its own.
+      func fields(_ count: Int) -> [String]? {
+        let parts = line.split(separator: UInt8(ascii: "\t"), maxSplits: count - 1, omittingEmptySubsequences: false)
+        return parts.count == count ? parts.map { String(decoding: $0, as: UTF8.self) } : nil
       }
-      switch (text[0], text.count) {
-      case ("now", 2): offset = TimeInterval(text[1]).map { receivedAt.timeIntervalSince1970 - $0 }
-      case ("root", 2): root = text[1]
-      case ("team", 2):
+      switch String(decoding: line.prefix { $0 != UInt8(ascii: "\t") }, as: UTF8.self) {
+      case "now":
+        guard let now = fields(2).flatMap({ Int($0[1]) }), (946_684_800..<4_102_444_800).contains(now) else { return nil }
+        offset = receivedAt.timeIntervalSince1970 - TimeInterval(now)
+      case "root": root = fields(2)?[1]
+      case "session":
+        if let text = fields(3), let moved = time(text[1]), movedAt.count < most.records {
+          let id = SessionID(raw: text[2])
+          movedAt[id] = max(moved, movedAt[id] ?? .distantPast)
+        }
+      case "team":
         if folders.count == most.folders { return nil }
-        folders.append(Folder(path: text[1]))
-      case ("member", 2): header = []
-      case ("session", 3):
-        if let last = folders.indices.last, let moved = time(1) { folders[last].movedAt[SessionID(raw: text[2])] = moved }
-      case ("result", 2): finished.insert(text[1])
-      case ("record", 7):
-        // The same history can lie in two folders, when a project was moved.
-        guard let last = folders.indices.last, folders[last].records.count < most.records, seen.insert(text[4]).inserted
-        else { break }
-        guard let moved = time(1), let meta = parseObject(Data(fields[6])), let type = meta.string("agentType") else {
-          unreadable += 1
+        guard let text = fields(3), text[2].count <= most.path, !folders.contains(where: { $0.path == text[2] }) else {
+          isFolderOpen = false
           break
         }
-        folders[last].records.append(Record(
-          id: text[4], session: SessionID(raw: text[3]), type: type,
-          task: meta.string("description").map { String($0.showingHiddenInProse.prefix(most.text)) },
-          startedAt: parseTime(text[2]).map { $0.addingTimeInterval(offset ?? 0) }, movedAt: moved,
-          inWorkflow: text[5] == "workflow", isFinished: meta["finished"] as? Bool == true))
-      case ("end", 1): isWhole = true
+        folders.append(Folder(path: text[2]))
+        keys.append(text[1])
+        isFolderOpen = true
+      case "member": header = []
+      case "result": if let text = fields(2) { finished.insert(text[1]) }
+      case "record":
+        guard isFolderOpen, let text = fields(8), copies.count < most.records * 4 else { break }
+        let meta = parseObject(Data(text[7].utf8))
+        guard let moved = time(text[1]), let meta, let type = meta.string("agentType"), type.count <= most.text else {
+          // Work that the owner stopped before it had a name. There are always some of these.
+          if meta?["stoppedByUser"] as? Bool != true { unreadable.insert(text[4]) }
+          break
+        }
+        copies[text[4], default: []].append(Copy(
+          folder: folders.count - 1, cwd: text[6],
+          record: Record(
+            id: text[4], session: SessionID(raw: text[3]), type: type,
+            task: meta.string("description").map { String($0.showingHiddenInProse.prefix(most.text)) },
+            startedAt: parseTime(text[2]).map { $0.addingTimeInterval(offset ?? 0) }, movedAt: moved,
+            inWorkflow: text[5] == "workflow", isFinished: meta["finished"] as? Bool == true)))
+      case "end": isWhole = true
       default: break
       }
     }
     guard isWhole, let root, let offset else { return nil }
-    for folder in folders.indices {
-      for record in folders[folder].records.indices where finished.contains(folders[folder].records[record].id) {
-        folders[folder].records[record].isFinished = true
-      }
+
+    for (id, copies) in copies {
+      // A project that was moved has its history twice, and the copy that stayed behind goes no further.
+      var best = copies.max { ($0.record.isFinished ? 1 : 0, $0.record.movedAt) < ($1.record.isFinished ? 1 : 0, $1.record.movedAt) }!
+      // Two teams whose names differ only in signs that Claude turns into dashes have one folder for both.
+      best = copies.first { copy in
+        let path = root + "/" + folders[copy.folder].path
+        return keys[copy.folder] == keys[best.folder] && (copy.cwd == path || copy.cwd.hasPrefix(path + "/"))
+      } ?? best
+      if finished.contains(id) { best.record.isFinished = true }
+      if folders[best.folder].records.count < most.records { folders[best.folder].records.append(best.record) }
     }
-    return TeamReport(root: root, folders: folders, unreadable: unreadable, clockOffset: offset)
+    for folder in folders.indices { folders[folder].records.sort { ($0.movedAt, $0.id) > ($1.movedAt, $1.id) } }
+    return TeamReport(
+      root: root, folders: folders, movedAt: movedAt, unreadable: unreadable.subtracting(copies.keys).count, clockOffset: offset)
   }
 
   /// From the lines between the two `---` of a member's file. One without a name is no member.

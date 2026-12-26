@@ -63,8 +63,15 @@ final class ControlRoomWindow: NSObject, NSWindowDelegate {
     window = nil
     store.setRoomVisible(false)
     store.roomOpen = false
-    if level == .normal { NSApp.setActivationPolicy(.accessory) }
+    if level == .normal {
+      // Gives the keyboard back to the app that had it. The floating window would take it otherwise, and it stays in sight.
+      if NSApp.isActive { NSApp.hide(nil) }
+      NSApp.setActivationPolicy(.accessory)
+    }
   }
+
+  /// The panel under the menu bar icon closes on a click elsewhere, and hears only of clicks in other apps by itself.
+  func windowDidBecomeKey(_ notification: Notification) { store.clickedElsewhere() }
 
   /// Covered or minimized, nobody looks at it, and the other computer is left in peace.
   func windowDidChangeOcclusionState(_ notification: Notification) {

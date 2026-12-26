@@ -71,7 +71,7 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 - **Tiles.** A picture is a cut-out when at least a tenth of its pixels are clear. The owner can lay it on a colour, and then one file tells many sessions apart. `Artwork` reads the rest from the pixels each time a file is loaded and nothing of it is stored: clear edges are trimmed, and artwork in one ink is drawn white or near-black, whichever has more contrast. `TileFit` is the one place that decides how large artwork is. Without a colour a picture fills its frame.
 - **A tile looks like glass and is drawn.** Tinted system glass turns grey in a window that is not key, which ours never is. The clear kind takes on the wallpaper, and then a session would not keep its colour. `TilePane` draws the same pane on every macOS, in the menu bar and in the Finder.
 - **Centred for the eye.** Artwork is placed by its centre of gravity and not only by its bounds, or a mark with a tail such as a J would sit too high.
-- **Saving `config.json`.** Every save starts from the file as it is on disk, so what was added by hand stays. A colour that cannot be read costs that colour and nothing else. A file that cannot be read at all is kept as `config-unreadable-<time>.json` before a new one is written.
+- **Saving `config.json`.** Every save starts from the file as it is on disk, so what was added by hand stays. What only the owner writes, `controlRoom` and `gateLog`, goes back as it was, also when it makes no sense to the app. A colour that cannot be read costs that colour and nothing else. A file that cannot be read at all is kept as `config-unreadable-<time>.json` before a new one is written.
 
 ## Other computers
 
@@ -87,7 +87,6 @@ A window of its own for teams on another computer: a head is a session in the fo
 
 ```json
 {
-  "byFolder": {},
   "controlRoom": {
     "host": "harbor", "root": "~/work",
     "names": { ".": { "head": "Haven" }, "map": { "team": "Compass", "head": "Mira", "picture": "mira" } }
@@ -96,8 +95,9 @@ A window of its own for teams on another computer: a head is a session in the fo
 ```
 
 - **A team is a folder with members.** Every folder up to three levels below `root` with files in `.claude/agents` is one, so a new team shows by itself, under its folder's name until `names` has a nicer one. A git worktree holds a copy of every member and is skipped. `.` is the centre.
-- **It comes with the look that is taken anyway.** `TeamScript` is added to the script of `HostPoller`, prints one line per fact and only reads. `TeamReport` is the one place that knows these files. A report without its last line counts as none, because teams would be missing without a word. The sessions in the floating window never depend on it.
-- **Files, not hooks.** `subagents/agent-*.meta.json` names who does what, `finished` in it marks the end, and inside a workflow `journal.jsonl` does. Hooks know no names of tasks, tell nothing when work is stopped or its session dies, and would have to be installed. The end is not marked then either, so a record without a mark counts only while the session behind it works or waits, and only when it moved after that process started.
+- **It comes with the look that is taken anyway.** `TeamScript` is added to the script of `HostPoller`, prints one line per fact and only reads. `TeamReport` is the one place that knows these files. A report without its last line counts as none, because teams would be missing without a word. The list of the sessions is printed first and counts even when the time runs out over the teams, so the floating window never depends on them. After that they are left alone for a minute.
+- **No request waits for it.** The other computer decides how much there is to work out, so the room is put together once per look and away from the broker.
+- **Files, not hooks.** `subagents/agent-*.meta.json` names who does what, `finished` in it marks the end, and inside a workflow `journal.jsonl` does. Hooks know no names of tasks, tell nothing when work is stopped or its session dies, and would have to be installed. The end is not marked then either, so a record without a mark counts only while the session behind it works or waits, and only when it moved after that process started. Work that was once seen as broken stays so until it moves again, or it would come back to life with the next thing its head does.
 
 | State | When |
 | --- | --- |
@@ -106,12 +106,14 @@ A window of its own for teams on another computer: a head is a session in the fo
 | broken | no mark, and its session is gone or free. Not in the first 20 s, because the mark can come a little late |
 | done | marked, less than an hour ago |
 | idle | everything else |
-| not known | not one of three or more records that must be over has a mark: Claude changed how it marks them |
+| not known | three or more records must be over and none of that kind has a mark: Claude changed how it marks them |
 
-- **Every session below `root` counts**, also one in no team, so nobody who waits is left out. Prompts are answered in Claude. What a member asks shows at its head, which is where Claude reports it.
+- **History that lies twice counts once.** A project that was moved leaves a copy behind, and the copy that ended or went on further is the one that counts. Claude keeps two folders as one when their names differ only in signs that are no letters or digits, and then the folder the session ran in decides.
+- **Every session below `root` counts**, also one in no team, so nobody who waits is left out. The chart shows one head for each team and counts the others under its name. Prompts are answered in Claude. What a member asks shows at its head, which is where Claude reports it.
 - **Rest can hide a question.** A head that ended its turn within the hour is listed under what waits, and "nothing waits" is said only when there is none.
-- **One failed look makes everything past.** All of it is then told as "at that time", with the age of the news and without a button to open anything. The same goes when nothing was heard for a while, as after this Mac has slept. While the window can be seen the computer is read every 10 s and tried again after 15 s.
+- **One failed look makes everything past.** All of it is then told as "at that time", with the age of the news and without a button to open anything. The same goes when nothing was heard for a while, as after this Mac has slept, and when the records no longer have the shape that we know. While the window can be seen the computer is read every 10 s and tried again after 15 s.
 - **Light and shape tell the state, nothing moves for show.** `StarChart` works out the places from the number of teams and members, so nobody moves when somebody starts to work. No name lies on another: when it gets tight those who rest are counted instead of drawn, and beyond four teams the ones with news are drawn and the others get a line.
+- **It is an ordinary window**, so the app has a Dock icon while it is open. Closing it hides the app, which gives the keyboard back to whoever had it. The floating window cannot be hidden that way.
 - **Pictures** are looked for as `people/<name>.png` in the app's folder. They are neither copied nor sent anywhere. Without one a constellation is drawn from the name.
 
 ## Reasons from your own gate hook
@@ -134,6 +136,7 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 ## Known limits
 
 - A session that ends its turn with a question in plain text shows as idle. Claude Code gives no signal for it.
+- The records of a team whose path is longer than 200 characters or has an emoji in it are not found, because Claude names their folder in another way. Its sessions show all the same.
 - Transcripts, the records of subagents and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles, links or the state of a member, not the list or the answers. `huddlectl doctor` tells which source can be read.
 - A process of the same user could take the socket path while the app is closed. Such a process could also edit `settings.json`.
 - The 600 ms also pass while nobody can see the window, for example behind a locked screen. The command is still on screen when the owner comes back.

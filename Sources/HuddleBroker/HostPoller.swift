@@ -19,13 +19,17 @@ actor HostPoller {
   /// Whose transcripts the next look reads.
   private var wanted: [SessionID] = []
   private var looks = 0
+  /// Set after the teams took so long that nothing else could follow. A large folder must not keep that computer busy.
+  private var teamsAgainAt = Date.distantPast
+  private let patience: TimeInterval
   /// Something works or waits there whose transcript was not asked for yet, because this look is what found it.
   private(set) var isBehind = false
 
   /// `host` has passed `isHostName`.
-  init(host: String, ssh: URL) {
+  init(host: String, ssh: URL, patience: TimeInterval = 10) {
     self.host = host
     self.ssh = ssh
+    self.patience = patience
   }
 
   /// The sessions, and what was added to the transcripts of those that worked or waited at the last look. One that has
@@ -41,26 +45,29 @@ actor HostPoller {
     // Each look starts with another session, or the first could use up what a look may bring every time.
     let first = wanted.isEmpty ? 0 : looks % wanted.count
     let places = (wanted[first...] + wanted[..<first]).map { "\($0.raw):\(tails[$0]?.offset ?? 0)" }
+    let asked = Date()
+    let root = asked >= teamsAgainAt ? root : nil
     guard let (pieces, rest) = await ask(places, teamsIn: root).map(transcriptPieces),
-      let (teams, list) = teamsAndList(rest), let agents = AgentEntry.parseList(list, host: host)
+      let (list, teams) = listAndTeams(rest), let agents = AgentEntry.parseList(list, host: host)
     else { return nil }
+    let report = root == nil ? nil : TeamReport.parse(teams, receivedAt: Date())
+    if root != nil, report == nil, Date().timeIntervalSince(asked) >= patience { teamsAgainAt = Date().addingTimeInterval(60) }
     for piece in pieces where wanted.contains(piece.session) {
       tails[piece.session, default: TranscriptTail()].add(piece.bytes, from: piece.start)
     }
-    let (asked, before) = (wanted, active)
+    let (read, before) = (wanted, active)
     active = agents.filter(\.isActive).map(\.id)
     // The ids go into a command line.
     wanted = Array((active + before).withoutRepeats
       .filter { $0.raw.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,63}/) != nil }.prefix(30))
-    isBehind = wanted.contains { active.contains($0) && !asked.contains($0) }
+    isBehind = wanted.contains { active.contains($0) && !read.contains($0) }
     let listed = Set(agents.map(\.id))
     tails = tails.filter { listed.contains($0.key) }
-    return Look(
-      agents: agents, transcripts: tails.mapValues(\.state),
-      teams: root == nil ? nil : TeamReport.parse(teams, receivedAt: Date()))
+    return Look(agents: agents, transcripts: tails.mapValues(\.state), teams: report)
   }
 
-  /// What the script prints there, without anything a login shell says first.
+  /// What the script prints there, without anything a login shell says first. When the time is up it is what came until
+  /// then: the sessions come before the teams and must not be lost with them.
   private func ask(_ places: [String], teamsIn root: String?) async -> Data? {
     let options = [
       "BatchMode=yes", "ConnectTimeout=5", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no",
@@ -79,7 +86,7 @@ actor HostPoller {
     // There is some room for the first lines of the pieces, and for what a login shell says.
     let output = await run(
       ssh, ["-T"] + options.flatMap { ["-o", $0] } + ["--", host, command], environment, input: Data(script(teamsIn: root).utf8),
-      timeout: 10, limit: mostAtOnce + mostOfTheTeams + mostOfTheList + 65536)
+      timeout: patience, keepsWhatCame: true, limit: mostAtOnce + mostOfTheTeams + mostOfTheList + 65536)
     guard let output, let start = output.firstRange(of: Data((greeting + "\n").utf8)) else { return nil }
     return Data(output[start.upperBound...])
   }
@@ -93,11 +100,13 @@ private let greeting = "agent-huddle-reply"
 private let backlog = 512 << 10
 private let mostAtOnce = 2 << 20
 private let mostOfTheList = 256 << 10
-/// Stands on a line of its own before the list of the sessions. What the teams say comes before it.
+/// Each stands on a line of its own, before the list of the sessions and after it. The list is JSON, where no line can be
+/// just a word.
 private let listMark = "list"
+private let teamsMark = "teams"
 
 /// Plain sh, for macOS and Linux. It gets `<session>:<offset>` for each transcript and prints what `transcriptPieces`
-/// reads, then the list. A piece that no longer fits into this look comes with a later one. A file shorter than the offset
+/// reads, then the list, then the teams. A piece that no longer fits into this look comes with a later one. A file shorter than the offset
 /// is a new one. The names of the folders start with a dash, hence the `./`. Nothing in here may read stdin, where the
 /// rest of the script is.
 private func script(teamsIn root: String?) -> String {
@@ -125,19 +134,19 @@ private func script(teamsIn root: String?) -> String {
         break
       done
     done
-    \(root.map(teamScript) ?? "")
   fi
-  cd / && echo \(listMark) && exec claude agents --json --all </dev/null
+  list=$(cd / && claude agents --json --all </dev/null) || exit 1
+  printf '%s\\n' \(listMark) "$list" \(teamsMark)
+  \(root.map(teamScript) ?? "")
 
   """
 }
 
-/// Nil without the mark, which means that the script did not get that far.
-func teamsAndList(_ reply: Data) -> (teams: Data, list: Data)? {
-  let mark = Data((listMark + "\n").utf8)
-  if reply.starts(with: mark) { return (Data(), Data(reply.dropFirst(mark.count))) }
-  guard let found = reply.firstRange(of: Data("\n".utf8) + mark) else { return nil }
-  return (Data(reply[..<found.lowerBound]), Data(reply[found.upperBound...]))
+/// Nil without both marks, which means that the list did not arrive as a whole.
+func listAndTeams(_ reply: Data) -> (list: Data, teams: Data)? {
+  let start = Data((listMark + "\n").utf8)
+  guard reply.starts(with: start), let end = reply.firstRange(of: Data("\n\(teamsMark)\n".utf8)) else { return nil }
+  return (Data(reply[(reply.startIndex + start.count)..<max(end.lowerBound, reply.startIndex + start.count)]), Data(reply[end.upperBound...]))
 }
 
 typealias TranscriptPiece = (session: SessionID, start: UInt64, bytes: Data)

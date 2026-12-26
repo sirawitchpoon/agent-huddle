@@ -34,13 +34,21 @@ import Testing
   }
 
   private func project(_ path: String) -> URL {
-    home.appending(path: ".claude/projects/" + path.replacing(/[^A-Za-z0-9]/, with: "-"))
+    // Sign by sign, as Claude does it, also for those that sit on top of a letter.
+    let name = path.unicodeScalars.map { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil) ? String($0) : "-" }
+    return home.appending(path: ".claude/projects/" + name.joined())
+  }
+
+  private func addTranscript(_ session: String, in folder: String, minutesAgo: Double) throws {
+    let file = project(base + (folder.isEmpty ? "" : "/" + folder)).appending(path: session + ".jsonl")
+    try write("{}\n", to: file)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -minutesAgo * 60)], ofItemAtPath: file.path)
   }
 
   private func addRecord(_ id: String, _ meta: String, session: String = "h1", team: String, below: String = "") throws {
     let folder = project(base + "/" + team).appending(path: "\(session)/subagents/\(below)")
     try write(meta, to: folder.appending(path: "agent-\(id).meta.json"))
-    let line = #"{"message":{"content":"say \"timestamp\":\"no\""},"timestamp":"2026-12-26T10:00:00.000Z"}"#
+    let line = #"{"message":{"content":"say \"timestamp\":\"no\""},"cwd":"\#(base)/\#(team)","timestamp":"2026-12-26T10:00:00.000Z"}"#
     try write(line + "\n", to: folder.appending(path: "agent-\(id).jsonl"))
   }
 
@@ -94,6 +102,98 @@ import Testing
     }
     #expect(team.helpers == 1 && team.head?.state == .working)
     #expect(team.members.first { $0.id == "tovan" }?.task == "Chart")
+  }
+
+  /// One of them is in no team, one below a team, and one was opened a moment ago and nothing was said in it yet.
+  @Test func everySessionBelowTheRootHasItsTime() async throws {
+    try addMember("tovan", to: "map")
+    let sessions = [("in", "map"), ("below", "map/docs"), ("none", "notes/x"), ("center", ""), ("new", "map")]
+    try setAgents("[" + sessions.map { #"{"sessionId":"\#($0)","status":"idle","cwd":"\#(base)/\#($1)"}"# }.joined(separator: ",") + "]")
+    for (id, folder) in sessions where id != "new" { try addTranscript(id, in: folder, minutesAgo: id == "none" ? 3000 : 5) }
+    let room = try #require(await sandbox.broker().teams()).room
+    #expect(Set(room.teams[0].movedAt.keys.map(\.raw)) == ["in", "below"] && room.teams[0].sessions.count == 3)
+    #expect(Set(room.center.movedAt.keys.map(\.raw)) == ["none", "center"])
+    #expect(try #require(room.teams[0].movedAt[SessionID(raw: "in")]).timeIntervalSinceNow < -290)
+  }
+
+  /// awk ends at the first file that it cannot open.
+  @Test func aMemberThatCannotBeReadHidesNobody() async throws {
+    try addMember("alma", to: "map")
+    try addMember("zoe", to: "map")
+    let agents = home.appending(path: "work/map/.claude/agents")
+    try FileManager.default.createSymbolicLink(at: agents.appending(path: "mid.md"), withDestinationURL: agents.appending(path: "gone.md"))
+    try createPrivateFolder(agents.appending(path: "more.md"))
+    #expect(try #require(await sandbox.broker().teams()).room.teams[0].members.map(\.id) == ["alma", "zoe"])
+  }
+
+  /// The disk of a Mac does not mind, but Claude knows its sessions by the real name.
+  @Test func theRootMayBeTypedInAnotherCase() async throws {
+    try addMember("tovan", to: "map")
+    try setAgents(#"[{"sessionId":"h1","status":"waiting","cwd":"\#(base)/map"}]"#)
+    try configure(root: "~/WORK/")
+    #expect(try #require(await sandbox.broker().teams()).room.teams.first?.head?.id.raw == "h1")
+  }
+
+  /// A slow disk there, or a root with far too much below it.
+  @Test func teamsThatTakeTooLongDoNotTakeTheSessionsAlong() async throws {
+    try setAgents(#"[{"sessionId":"r1","status":"busy","cwd":"/p/shop"}]"#)
+    try write("#!/bin/sh\nexec sleep 30\n", to: home.appending(path: "bin/find"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.appending(path: "bin/find").path)
+    try configure(root: "~/work", hosts: #""harbor""#)
+    var options = Broker.Options()
+    (options.busyPoll, options.idlePoll, options.hostPatience) = (0.2, 0.2, 2)
+    let broker = Broker(paths: sandbox.paths, options: options)
+    try await broker.start()
+    let snapshot = try await broker.first { !$0.sessions.isEmpty }
+    #expect(snapshot.sessions.map(\.id.raw) == ["r1"] && snapshot.hosts.map(\.contact) == [.ok])
+    #expect(snapshot.controlRoom?.trouble == .unreadable)
+    // The next looks leave the teams alone, so they are quick again.
+    let calls = sandbox.sshCalls.count
+    try await Task.sleep(for: .seconds(1.5))
+    #expect(sandbox.sshCalls.count > calls + 1)
+    await broker.stop()
+  }
+
+  /// As much as another computer may send at most. A request of this Mac comes at the same time.
+  @Test func aHugeRoomDoesNotHoldUpARequestHere() async throws {
+    let deep = String(repeating: "deep/", count: 180)
+    for team in 0..<55 { for member in 0..<30 { try addMember("m\(member)", to: "t\(team)") } }
+    let rows = (0..<200).map { #"{"sessionId":"h\#($0)","status":"busy","cwd":"\#(base)/t\#($0 % 55)/\#(deep)"}"# }
+    try setAgents("[" + rows.joined(separator: ",") + "]")
+    try sandbox.setAgents(#"[{"sessionId":"s1","status":"waiting","cwd":"/p/shop"}]"#)
+    let broker = sandbox.broker(poll: 0.2)
+    try await broker.start()
+    _ = try await broker.first { $0.controlRoom?.teams.count == 55 }
+    let clock = ContinuousClock(), asked = clock.now
+    let shim = try Shim(socket: sandbox.paths.socket)
+    let request = try await broker.openRequest()
+    #expect(await broker.answer(request.id, .allow, seenDigest: request.digest) == .sent)
+    #expect(await shim.finish().stdout.contains("allow"))
+    #expect(clock.now - asked < .seconds(2), "\(clock.now - asked)")
+    await broker.stop()
+  }
+
+  /// The next save of anything, which can come without the owner doing something, must not cost what was typed by hand.
+  @Test(arguments: [
+    #""controlRoom":{"host":"harbor","root":"~"}"#, #""controlRoom":{"host":"harbor","root":"~/work","names":{"a":{"team":"A"},"b":"B"}}"#,
+    #""gateLog":{"path":"~/x","asked":{"a":"b"},"note":"mine"},"my own":[1,2]"#,
+  ])
+  func whatWasTypedByHandSurvivesASave(part: String) async throws {
+    try write("{\(part)}", to: sandbox.paths.config)
+    try await sandbox.broker().setLook(AppLook(name: "Mine"))
+    func object(_ data: Data) throws -> NSDictionary { try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary) }
+    let (typed, saved) = (try object(Data("{\(part)}".utf8)), try object(Data(contentsOf: sandbox.paths.config)))
+    for (key, value) in typed { #expect(saved[key] as? NSObject == value as? NSObject) }
+    #expect(saved["appName"] as? String == "Mine")
+    try await sandbox.broker().setLook(AppLook())
+    #expect(try object(Data(contentsOf: sandbox.paths.config))["appName"] == nil)
+  }
+
+  @Test func settingsThatCannotBeUsedAreSaidToBeSo() async throws {
+    try write(#"{"controlRoom":{"host":"harbor","root":"work"}}"#, to: sandbox.paths.config)
+    #expect(try #require(await sandbox.broker().teams()).room.trouble == .settings)
+    try write("{}", to: sandbox.paths.config)
+    #expect(await sandbox.broker().teams() == nil)
   }
 
   /// Nothing in a name may mean something to a shell, there or here.
@@ -187,7 +287,10 @@ import Testing
     try addMember("x..", to: "map")
     try write("not read here", to: sandbox.paths.people.appending(path: "tovan.png"))
     try write("", to: sandbox.paths.support.appending(path: "x...png"))
-    let members = try #require(await sandbox.broker().teams()).room.teams[0].members
-    #expect(members.map { $0.picture?.lastPathComponent } == ["tovan.png", nil])
+    try write(
+      #"{"controlRoom":{"host":"harbor","root":"~/work","names":{"map":{"picture":"tovan.png"}}}}"#, to: sandbox.paths.config)
+    let team = try #require(await sandbox.broker().teams()).room.teams[0]
+    #expect(team.members.map { $0.picture?.lastPathComponent } == ["tovan.png", nil])
+    #expect(team.headPicture?.lastPathComponent == "tovan.png")
   }
 }

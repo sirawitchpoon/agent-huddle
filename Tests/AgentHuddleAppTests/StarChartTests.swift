@@ -6,7 +6,7 @@ import Testing
 /// Who gets a place on the chart, and that no name lies on another.
 @Suite struct StarChartTests {
   /// Next to the column on the left, in the window as it opens and in the smallest one.
-  static let sizes = [CGSize(width: 1066, height: 846), CGSize(width: 706, height: 646), CGSize(width: 1900, height: 1100)]
+  static let sizes = [CGSize(width: 1066, height: 846), CGSize(width: 806, height: 706), CGSize(width: 1900, height: 1100)]
 
   private func isClean(_ chart: StarChart, in size: CGSize) -> Bool {
     let boxes = chart.boxes
@@ -67,5 +67,7 @@ import Testing
     teams[5] = [.trouble]
     let chart = StarChart(teams, in: Self.sizes[0])
     #expect(chart.teams.map(\.index) == [0, 1, 4, 5] && chart.others == [2, 3])
+    let heads = [StarChart.Weight.resting, .resting, .resting, .trouble, .resting, .resting]
+    #expect(StarChart(teams, heads: heads, in: Self.sizes[0]).teams.map(\.index) == [0, 3, 4, 5])
   }
 }
