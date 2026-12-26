@@ -40,13 +40,15 @@ public actor Broker: HuddleBroker {
     let poller: HostPoller
     let task: Task<Void, Never>?
     var contact = RemoteHost.Contact.never
-    var heardAt = Date.distantPast
+    /// By a clock that goes on while this Mac sleeps and that nobody sets.
+    var heardAt: ContinuousClock.Instant?
     var agents: [AgentEntry] = []
     var desktop: [SessionID: DesktopEntry] = [:]
     var transcripts: [SessionID: TranscriptState] = [:]
     /// From the last look that brought the teams.
     var room: ControlRoom?
-    var brokenWork: BrokenWork = [:]
+    var roomAt = ContinuousClock.now
+    var memory = RoomMemory()
     var unreadableRecords = 0
     var teamsAreMissing = false
   }
@@ -106,6 +108,7 @@ public actor Broker: HuddleBroker {
     try server.start()
     // Made here, so that the owner finds it in Finder before the first picture is in it.
     try? library.create()
+    if avatars.config.controlRoom != nil { try? createPrivateFolder(paths.people) }
     tasks = [
       Task { [events = server.events] in
         for await event in events { self.handle(event) }
@@ -185,7 +188,8 @@ public actor Broker: HuddleBroker {
       sessions: listed?.count, desktopFiles: await desktopIndex.fileCount(),
       desktopMatches: await desktopIndex.find(Set(ids)).count, transcripts: states.count,
       transcriptsWithCalls: states.values.count { $0.hasToolCalls }, brokerRunning: connectsTo(paths.socket.path),
-      gateLogReadable: gate.map { FileManager.default.isReadableFile(atPath: $0.file.path) },
+      gateLogReadable: gate.map { FileManager.default.isReadableFile(atPath: $0.file.path) }
+        ?? (avatars.config.gateLogIsUnusable ? false : nil),
       hosts: hosts)
   }
 
@@ -431,11 +435,11 @@ public actor Broker: HuddleBroker {
         }
       }
       // In short steps, because opening the control room makes the pause shorter while it lasts.
-      let looked = Date()
+      let looked = ContinuousClock.now
       while !Task.isCancelled {
-        let left = pause(after: failures, at: name) - Date().timeIntervalSince(looked)
-        if left <= 0 { break }
-        try? await Task.sleep(for: .seconds(min(1, left)))
+        let left = .seconds(pause(after: failures, at: name)) - (ContinuousClock.now - looked)
+        if left <= .zero { break }
+        try? await Task.sleep(for: min(.seconds(1), left))
       }
     }
   }
@@ -470,14 +474,14 @@ public actor Broker: HuddleBroker {
     }
     let files = await otherDesktopIndex.find(Set(found.agents.map(\.id)))
     try? avatars.adopt(files.mapValues(\.localID))
-    var built: (room: ControlRoom, broken: BrokenWork)?
+    var built: (room: ControlRoom, memory: RoomMemory)?
     if let settings, let teams = found.teams, !teams.isForeign {
-      built = await Self.build(settings, teams, found, files, broken: others[name]?.brokenWork ?? [:], people: paths.people)
+      built = await Self.build(settings, teams, found, files, others[name]?.memory ?? RoomMemory(), people: paths.people)
     }
     return update {
-      ($0.contact, $0.heardAt) = (.ok, Date())
+      ($0.contact, $0.heardAt) = (.ok, .now)
       ($0.agents, $0.desktop, $0.transcripts) = (found.agents, files, found.transcripts)
-      if let built { ($0.room, $0.brokenWork) = built }
+      if let built { ($0.room, $0.memory, $0.roomAt) = (built.room, built.memory, .now) }
       $0.unreadableRecords = found.teams?.unreadable ?? 0
       $0.teamsAreMissing = root != nil && built == nil
     }
@@ -486,14 +490,16 @@ public actor Broker: HuddleBroker {
   /// Away from the broker, because another computer decides how much there is to do, and a request must not wait for that.
   @concurrent private static func build(
     _ settings: ControlRoomSettings, _ teams: TeamReport, _ look: HostPoller.Look, _ desktop: [SessionID: DesktopEntry],
-    broken: BrokenWork, people: URL
-  ) async -> (room: ControlRoom, broken: BrokenWork) {
+    _ memory: RoomMemory, people: URL
+  ) async -> (room: ControlRoom, memory: RoomMemory) {
     let sessions = mergeSessions(
       agents: [], remote: look.agents, desktop: desktop, transcripts: look.transcripts, requests: [], requestCwds: [:]
     ) { _, _, _ in (.initials(""), nil) }
-    return controlRoom(settings, teams, agents: look.agents, sessions: sessions, broken: broken, now: Date()) {
+    var memory = memory
+    let room = controlRoom(settings, teams, agents: look.agents, sessions: sessions, memory: &memory, now: Date()) {
       personPicture($0, in: people)
     }
+    return (room, memory)
   }
 
   /// The teams as the last look that brought them left them. After a look that failed nothing in them moves on.
@@ -502,24 +508,28 @@ public actor Broker: HuddleBroker {
       ControlRoom(host: host, readAt: nil, trouble: trouble, center: ControlRoom.Team(id: ".", name: ""), teams: [])
     }
     guard let settings = avatars.config.controlRoom else {
-      return avatars.config.controlRoomIsUnusable ? empty("", .settings) : nil
+      // Nobody would find out why the pictures and the control room are gone.
+      return avatars.isUnreadable ? empty("", .file) : avatars.config.controlRoomIsUnusable ? empty("", .settings) : nil
     }
     let other = others[settings.host]
     var room = other?.room ?? empty(settings.host)
     // After this Mac has slept no look has failed yet, and what is here can be hours old.
-    let isOld = room.readAt.map { Date().timeIntervalSince($0) > options.idlePoll + options.hostPatience + 5 } ?? false
+    let isOld = other.map { room.readAt != nil && $0.roomAt.duration(to: .now) > .seconds(options.idlePoll + options.hostPatience + 5) } ?? false
     room.trouble = if case .unreachable = other?.contact { .unreachable }
       else { other?.teamsAreMissing == true ? .unreadable : isOld ? .unreachable : nil }
     return room
   }
 
   /// The name comes from another computer, and only a plain one may become part of a path.
-  private static func personPicture(_ name: String, in people: URL) -> URL? {
+  private static func personPicture(_ name: String, in people: URL) -> ControlRoom.Portrait? {
     let kinds = ["png", "jpg", "jpeg", "heic", "webp"]
     // The owner may have written the whole name of the file into the settings.
     let plain = kinds.first { name.lowercased().hasSuffix("." + $0) }.map { String(name.dropLast($0.count + 1)) } ?? name
     guard plain.wholeMatch(of: /[\p{L}\p{M}\p{N}_-]{1,64}/) != nil else { return nil }
-    return kinds.lazy.map { people.appending(path: "\(plain).\($0)") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    return kinds.lazy.map { people.appending(path: "\(plain).\($0)") }.compactMap { file in
+      (try? FileManager.default.attributesOfItem(atPath: file.path))
+        .map { ControlRoom.Portrait(url: file, modified: $0[.modificationDate] as? Date) }
+    }.first
   }
 
   private func room(of session: SessionID) -> DesktopEntry? {
@@ -580,7 +590,7 @@ public actor Broker: HuddleBroker {
     let requests = entries.values.filter(\.placed).map(\.request).sorted { $0.receivedAt < $1.receivedAt }
     let cwds = Dictionary(entries.values.map { ($0.hook.session, $0.hook.cwd) }, uniquingKeysWith: { first, _ in first })
     let hosts = avatars.config.hosts
-    let heard = hosts.compactMap { others[$0] }.filter { -$0.heardAt.timeIntervalSinceNow < options.hostRetention }
+    let heard = hosts.compactMap { others[$0] }.filter { $0.heardAt.map { $0.duration(to: .now) < .seconds(options.hostRetention) } ?? false }
     // Another computer can name a session of this Mac, and must have no say in how that one is shown.
     let here = Set(agents.map(\.id) + requests.map(\.session))
     func add<Value>(_ found: [SessionID: Value], to known: inout [SessionID: Value]) {

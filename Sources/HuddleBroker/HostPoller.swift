@@ -20,7 +20,8 @@ actor HostPoller {
   private var wanted: [SessionID] = []
   private var looks = 0
   /// Set after the teams took so long that nothing else could follow. A large folder must not keep that computer busy.
-  private var teamsAgainAt = Date.distantPast
+  private var teamsAgainAt = ContinuousClock.now
+  private var teamsPause = Duration.seconds(60)
   private let patience: TimeInterval
   /// Something works or waits there whose transcript was not asked for yet, because this look is what found it.
   private(set) var isBehind = false
@@ -45,13 +46,20 @@ actor HostPoller {
     // Each look starts with another session, or the first could use up what a look may bring every time.
     let first = wanted.isEmpty ? 0 : looks % wanted.count
     let places = (wanted[first...] + wanted[..<first]).map { "\($0.raw):\(tails[$0]?.offset ?? 0)" }
-    let asked = Date()
+    let asked = ContinuousClock.now
     let root = asked >= teamsAgainAt ? root : nil
     guard let (pieces, rest) = await ask(places, teamsIn: root).map(transcriptPieces),
       let (list, teams) = listAndTeams(rest), let agents = AgentEntry.parseList(list, host: host)
     else { return nil }
+    let took = ContinuousClock.now - asked
+    // This Mac slept meanwhile, and what came before that is old news.
+    if took > .seconds(patience + 2) { return nil }
     let report = root == nil ? nil : TeamReport.parse(teams, receivedAt: Date())
-    if root != nil, report == nil, Date().timeIntervalSince(asked) >= patience { teamsAgainAt = Date().addingTimeInterval(60) }
+    if report != nil { teamsPause = .seconds(60) } else if root != nil, took >= .seconds(patience) {
+      // The search goes on over there after our ssh has ended, so the next one has to wait longer each time.
+      teamsAgainAt = .now + teamsPause
+      teamsPause = min(teamsPause * 2, .seconds(3600))
+    }
     for piece in pieces where wanted.contains(piece.session) {
       tails[piece.session, default: TranscriptTail()].add(piece.bytes, from: piece.start)
     }

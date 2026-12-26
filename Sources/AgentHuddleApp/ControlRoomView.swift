@@ -30,7 +30,7 @@ struct ControlRoomView: View {
         ScrollView { WaitingColumn(room: room, now: now, store: store).padding(22) }
           .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never).frame(width: Self.column + 22)
         if room.readAt != nil {
-          if room.teams.isEmpty { noTeams(room) } else { ChartView(room: room, now: now, store: store) }
+          ChartView(room: room, now: now, store: store).overlay(alignment: .bottom) { if room.teams.isEmpty { noTeams(room) } }
         } else {
           Color.clear
         }
@@ -56,7 +56,7 @@ struct ControlRoomView: View {
     guard let readAt = room.readAt else {
       return switch room.trouble {
       case nil: "กำลังอ่าน…"
-      case .settings: ""
+      case .settings, .file: ""
       case .unreachable: "ต่อไม่ได้"
       case .unreadable: "อ่านทีมไม่ได้"
       }
@@ -71,7 +71,7 @@ struct ControlRoomView: View {
       Text(room.trouble == nil ? "ยังไม่มีทีม" : "ตอนนั้นยังไม่มีทีม").font(.system(size: 17, weight: .semibold))
       Text("โฟลเดอร์ที่มีไฟล์สมาชิกใน .claude/agents จะขึ้นที่นี่เอง").foregroundStyle(Night.quiet)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .padding(.bottom, 60)
   }
 }
 
@@ -107,11 +107,12 @@ struct RoomNews {
   struct Entry {
     let session: Session
     let team: ControlRoom.Team
-    /// When something was last written about it. Nil when nothing was ever said in it.
+    /// When something was last said in it. Nil when nothing ever was.
     var movedAt: Date? { team.movedAt[session.id] }
+    var wait: ControlRoom.Wait? { team.waits[session.id] }
   }
   struct Broken {
-    let member: ControlRoom.Member
+    let work: ControlRoom.BrokenWork
     let team: ControlRoom.Team
   }
   /// Whoever has waited longest comes first.
@@ -126,22 +127,22 @@ struct RoomNews {
     let teams = [room.center] + room.teams
     let entries = teams.flatMap { team in team.sessions.map { Entry(session: $0, team: team) } }
     func moved(_ entry: Entry) -> Date { entry.movedAt ?? .distantPast }
-    waiting = entries.filter { $0.session.state.needsOwner }.sorted { moved($0) < moved($1) }
-    broken = teams.flatMap { team in team.members.filter { $0.look == .broken }.map { Broken(member: $0, team: team) } }
-      .sorted { ($0.member.endedAt ?? .distantPast) > ($1.member.endedAt ?? .distantPast) }
+    // Those that nobody saw begin come first, by what was last said in them.
+    func order(_ entry: Entry) -> (Date, Date) { (entry.wait?.since ?? .distantPast, moved(entry)) }
+    waiting = entries.filter { $0.session.state.needsOwner }.sorted { order($0) < order($1) }
+    broken = teams.flatMap { team in team.broken.map { Broken(work: $0, team: team) } }.sorted { $0.work.at > $1.work.at }
     ended = entries.filter { entry in
       // A background session is done or failed where any other one is idle.
       guard [.idle, .done, .failed].contains(entry.session.state), let at = entry.movedAt, let readAt = room.readAt else { return false }
       return readAt.timeIntervalSince(at) < 3600
     }.sorted { moved($0) > moved($1) }
+    // Not "nothing waits" while somebody may have asked in plain text a moment before.
+    let mayHaveAsked = ended.isEmpty ? nil : "ไม่มีคำขอค้างอยู่"
     headline =
       if let readAt = room.readAt, room.trouble != nil {
-        "ตอน \(clock(readAt)) " + (waiting.isEmpty ? "ไม่มีเรื่องรออยู่" : "มี \(waiting.count) เรื่องรออยู่")
-      } else if waiting.isEmpty {
-        // Not "nothing waits" while somebody may have asked in plain text a moment ago.
-        ended.isEmpty ? "ไม่มีอะไรรอคุณ" : "ไม่มีคำขอค้างอยู่"
+        "ตอน \(clock(readAt)) " + (waiting.isEmpty ? mayHaveAsked ?? "ไม่มีเรื่องรออยู่" : "มี \(waiting.count) เรื่องรออยู่")
       } else {
-        "\(waiting.count) เรื่องรอคุณ"
+        waiting.isEmpty ? mayHaveAsked ?? "ไม่มีอะไรรอคุณ" : "\(waiting.count) เรื่องรอคุณ"
       }
   }
 }
@@ -161,7 +162,7 @@ private struct WaitingColumn: View {
         Text(news.headline).font(.system(size: isPast ? 15 : 27, weight: isPast ? .semibold : .bold))
           .foregroundStyle(isPast ? Night.quiet : news.waiting.isEmpty ? Night.text : Night.alertText).accessibilityAddTraits(.isHeader)
         ForEach(news.waiting, id: \.session.id) {
-          WaitingCard(session: $0.session, team: $0.team, since: $0.movedAt, room: room, now: now, store: store)
+          WaitingCard(session: $0.session, team: $0.team, wait: $0.wait, room: room, now: now, store: store)
         }
         if !news.broken.isEmpty { brokenWork(news.broken) }
         if !news.ended.isEmpty { endedTurns(news.ended) }
@@ -176,12 +177,12 @@ private struct WaitingColumn: View {
   private func when(_ date: Date) -> String { isPast ? "เมื่อ \(clock(date))" : "\(span(from: date, to: now))ก่อน" }
 
   private func brokenWork(_ broken: [RoomNews.Broken]) -> some View {
-    card(isPast ? "ตอนนั้นพัง \(broken.count) งาน" : "พัง \(broken.count) งาน", note: "เริ่มแล้วไม่จบ หัวหน้าไม่ได้รออยู่แล้ว") {
-      ForEach(broken.prefix(6), id: \.member.id) { entry in
-        let member = entry.member
+    card(isPast ? "ตอนนั้นพัง \(broken.count) งาน" : "พัง \(broken.count) งาน", note: "เริ่มแล้วไม่จบ หรือจบด้วยข้อผิดพลาด") {
+      ForEach(broken.prefix(6), id: \.work.id) { entry in
+        let member = entry.work.member
         row(
           PersonMark(name: member.id, picture: member.picture, color: member.color, look: .broken, isPast: isPast, size: 28),
-          member.task ?? "ไม่มีชื่องาน", "\(member.name) · \(entry.team.label)" + (member.endedAt.map { " · " + when($0) } ?? ""))
+          member.task ?? "ไม่มีชื่องาน", "\(member.name) · \(entry.team.label) · \(when(entry.work.at))")
       }
       if broken.count > 6 { Text("และอีก \(broken.count - 6) งาน").font(.system(size: 12.5)).foregroundStyle(Night.quiet) }
     }
@@ -232,7 +233,7 @@ private struct Unsure: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
-      Text(room.trouble == .settings ? "ใช้ค่าตั้งห้องควบคุมไม่ได้" : "ไม่รู้ว่าตอนนี้มีอะไรรอคุณไหม").font(.system(size: 19, weight: .bold))
+      Text(title).font(.system(size: 19, weight: .bold))
         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
       Text(reason).fixedSize(horizontal: false, vertical: true)
     }
@@ -243,14 +244,27 @@ private struct Unsure: View {
     .accessibilityElement(children: .combine)
   }
 
+  private var title: String {
+    switch room.trouble {
+    case .settings: "ใช้ค่าตั้งห้องควบคุมไม่ได้"
+    case .file: "อ่านไฟล์ค่าตั้งไม่ได้"
+    case .unreachable, .unreadable, nil: "ไม่รู้ว่าตอนนี้มีอะไรรอคุณไหม"
+    }
+  }
+
   private var reason: String {
     let what: String
     switch room.trouble {
+    case .file:
+      return "รูปที่ตั้งไว้และห้องควบคุมจึงไม่ขึ้น มักเป็น , หรือ \" ที่ขาดไปใน config.json ดูวิธีหาจุดที่ผิดใน README แก้แล้วเปิดแอปใหม่"
     case .settings: return "ส่วน controlRoom ใน config.json ต้องมี host กับ root และ root ต้องขึ้นต้นด้วย / หรือ ~/ แก้แล้วเปิดแอปใหม่"
     case .unreadable: what = "\(room.host) ตอบ แต่อ่านข้อมูลทีมไม่ได้"
     case .unreachable, nil: what = "ต่อ \(room.host) ไม่ได้"
     }
-    guard let readAt = room.readAt else { return "\(what) และยังไม่เคยอ่านได้ กำลังลองใหม่" }
+    guard let readAt = room.readAt else {
+      let hint = room.trouble == .unreadable ? " ตรวจว่า root ใน config.json เป็นโฟลเดอร์ที่มีอยู่จริงบนเครื่องนั้น" : ""
+      return "\(what) และยังไม่เคยอ่านได้ กำลังลองใหม่\(hint)"
+    }
     return "\(what) เห็นครั้งสุดท้าย \(clock(readAt)) (\(span(from: readAt, to: now))ก่อน) กำลังลองใหม่"
   }
 }
@@ -258,7 +272,7 @@ private struct Unsure: View {
 private struct WaitingCard: View {
   let session: Session
   let team: ControlRoom.Team
-  let since: Date?
+  let wait: ControlRoom.Wait?
   let room: ControlRoom
   let now: Date
   let store: HuddleStore
@@ -272,8 +286,8 @@ private struct WaitingCard: View {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 8) {
             if isPast { Text("ตอนนั้น\(kind)").foregroundStyle(Night.quiet) } else { AlertLabel(kind) }
-            if let since {
-              Text(isPast ? "ตั้งแต่ \(clock(since))" : "รอมา \(span(from: since, to: now))").font(.system(size: 12.5)).foregroundStyle(Night.quiet)
+            if let wait {
+              Text(age(of: wait)).font(.system(size: 12.5)).foregroundStyle(Night.quiet)
             }
           }
           Text(session.title.showingHiddenInProse).font(.system(size: 15.5, weight: .bold)).lineLimit(3)
@@ -299,6 +313,11 @@ private struct WaitingCard: View {
     }
     .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Night.card, in: .rect(cornerRadius: 18))
     .overlay { RoundedRectangle(cornerRadius: 18).stroke(isPast ? Night.line : Color(nsColor: NSColor(hex: 0xD80029))) }
+  }
+
+  private func age(of wait: ControlRoom.Wait) -> String {
+    if isPast { return (wait.isExact ? "ตั้งแต่ " : "ก่อน ") + clock(wait.since) }
+    return (wait.isExact ? "รอมา " : "รอมาอย่างน้อย ") + span(from: wait.since, to: now)
   }
 
   private var kind: String {
@@ -332,9 +351,11 @@ extension ControlRoom.Team {
         return count == 0 ? nil : "\(look.word) \(count)"
       }
     }
-    let others = counts(otherSessions.map { PersonLook(head: $0) })
-    return counts(members.indices.filter { !drawn.contains($0) }.map { members[$0].look })
-      + (helpers > 0 ? ["ผู้ช่วย \(helpers)"] : []) + (others.isEmpty ? [] : ["ห้องอื่น " + others.joined(separator: " ")])
+    func group(_ name: String, _ looks: [PersonLook]) -> [String] { looks.isEmpty ? [] : [name + counts(looks).joined(separator: " ")] }
+    let others = otherSessions.map { PersonLook(head: $0) }
+    let rest = counts(members.indices.filter { !drawn.contains($0) }.map { members[$0].look }) + group("ผู้ช่วย ", helpers.map { PersonLook($0) })
+    // The end is what gets lost when there is no room.
+    return others.contains(.waiting) ? group("ห้องอื่น ", others) + rest : rest + group("ห้องอื่น ", others)
   }
 }
 
@@ -379,7 +400,7 @@ private struct ChartView: View {
           head(room.center, size: chart.centerSize, at: chart.center)
           let rest = room.center.uncounted(drawn: [])
           if !rest.isEmpty {
-            note(rest).lineLimit(1).frame(width: StarChart.centerNote.width, height: StarChart.centerNote.height)
+            note(rest).lineLimit(2).frame(width: StarChart.centerNote.width, height: StarChart.centerNote.height, alignment: .top)
               .position(
                 x: chart.center.x,
                 y: chart.center.y + chart.centerSize / 2 + StarChart.gap + StarChart.label.height + StarChart.centerNote.height / 2)
@@ -429,7 +450,7 @@ private struct ChartView: View {
   }
 
   private func person(
-    _ name: String, seed: String, picture: URL?, color: String? = nil, look: PersonLook, words: String, size: CGFloat, at point: CGPoint
+    _ name: String, seed: String, picture: ControlRoom.Portrait?, color: String? = nil, look: PersonLook, words: String, size: CGFloat, at point: CGPoint
   ) -> some View {
     VStack(spacing: StarChart.gap) {
       PersonMark(name: seed, picture: picture, color: color, look: look, isPast: isPast, size: size)
@@ -486,6 +507,7 @@ private struct ChartView: View {
             .foregroundStyle(look == .waiting && !isPast ? Night.alertText : Night.quiet).fixedSize()
         }
         Text(rest.isEmpty ? "ไม่มีสมาชิก" : then + rest.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Night.quiet)
+          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
       }
       .lineLimit(1)
       Spacer(minLength: 0)

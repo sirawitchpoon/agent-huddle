@@ -21,7 +21,7 @@ public struct ControlRoomSettings: Codable, Sendable, Equatable {
 
   /// What ssh calls the computer.
   public var host: String
-  /// A path there. May start with `~/`.
+  /// A path there. May start with `~`.
   public var root: String
   /// Nicer names, by the folder below the root. `.` stands for the root. A team without any goes by its folder.
   public var names: [String: Names]
@@ -37,9 +37,10 @@ public struct ControlRoomSettings: Codable, Sendable, Equatable {
     host = try values.decode(String.self, forKey: .host)
     root = try values.decode(String.self, forKey: .root)
     while root.count > 1, root.hasSuffix("/") { root.removeLast() }
+    // Below the whole disk there is no folder that all teams have in common.
     // A name that cannot be read costs that name, not the others.
     names = ((try? values.decode([String: Entry].self, forKey: .names)) ?? [:]).compactMapValues(\.names)
-    guard isHostName(host), root.hasPrefix("/") || root.hasPrefix("~/"), !root.contains(where: \.isNewline) else {
+    guard isHostName(host), root == "~" || root.hasPrefix("~/") || root.hasPrefix("/") && root != "/", !root.contains(where: \.isNewline) else {
       throw DecodingError.dataCorruptedError(forKey: .root, in: values, debugDescription: "Not a host and a folder")
     }
   }
@@ -50,7 +51,7 @@ public enum MemberState: Sendable, Equatable {
   case working
   /// At work, but nothing was written for a while. A long command looks like this, and so does one that hangs.
   case quiet(since: Date)
-  /// It never ended, and the session that asked for it is gone or no longer waits for it.
+  /// It never ended, and the session that asked for it is gone or no longer waits for it. Or it failed, or was stopped.
   case broken(at: Date)
   case done(at: Date)
   case idle
@@ -60,6 +61,16 @@ public enum MemberState: Sendable, Equatable {
 
 /// The teams of one computer, as they are or, when it stopped answering, as they were.
 public struct ControlRoom: Sendable, Equatable {
+  /// A picture that the owner has put in place, and when, because another one may take its name.
+  public struct Portrait: Sendable, Hashable {
+    public let url: URL
+    public let modified: Date?
+    public init(url: URL, modified: Date? = nil) {
+      self.url = url
+      self.modified = modified
+    }
+  }
+
   public struct Member: Sendable, Equatable, Identifiable {
     /// What Claude calls it.
     public let id: String
@@ -68,9 +79,9 @@ public struct ControlRoom: Sendable, Equatable {
     public let state: MemberState
     /// The work that the state is about.
     public let task: String?
-    public let picture: URL?
+    public let picture: Portrait?
     public init(
-      id: String, role: String? = nil, color: String? = nil, state: MemberState = .idle, task: String? = nil, picture: URL? = nil
+      id: String, role: String? = nil, color: String? = nil, state: MemberState = .idle, task: String? = nil, picture: Portrait? = nil
     ) {
       self.id = id
       self.role = role
@@ -81,27 +92,58 @@ public struct ControlRoom: Sendable, Equatable {
     }
   }
 
+  /// One piece of work that broke off, with whoever had it. Somebody can lose two at once.
+  public struct BrokenWork: Sendable, Equatable, Identifiable {
+    public let id: String
+    /// As it was then. For a helper it holds only what Claude calls it.
+    public let member: Member
+    public let isHelper: Bool
+    public let at: Date
+    public init(id: String, member: Member, isHelper: Bool = false, at: Date) {
+      self.id = id
+      self.member = member
+      self.isHelper = isHelper
+      self.at = at
+    }
+  }
+
+  /// Since when a session has waited.
+  public struct Wait: Sendable, Equatable {
+    public let since: Date
+    /// False when it waited already the first time anybody looked. Then it is at least that long.
+    public let isExact: Bool
+    public init(since: Date, isExact: Bool = true) {
+      self.since = since
+      self.isExact = isExact
+    }
+  }
+
   public struct Team: Sendable, Equatable, Identifiable {
     /// The folder below the root, or `.` for the centre.
     public let id: String
     public let name: String
     /// Nil when the owner gave none.
     public let headName: String?
-    public let headPicture: URL?
+    public let headPicture: Portrait?
     /// The session that leads the team: one in its own folder, and of several the one that waits, or works, before one
     /// that rests. Nil when none is open.
     public let head: Session?
-    /// Every open session in the folder and below it, the head included. The centre also has those that are in no team,
-    /// so that nobody who waits is left out.
+    /// Every open session in the folder and below it, the head included, and background sessions that ended a short while
+    /// ago. The centre also has those that are in no team, so that nobody who waits is left out.
     public let sessions: [Session]
-    /// When something was last written about each of them.
+    /// When something was last said in each of them.
     public let movedAt: [SessionID: Date]
+    /// Those of them that wait.
+    public let waits: [SessionID: Wait]
     public let members: [Member]
-    /// Helpers at work that are no members.
-    public let helpers: Int
+    /// What the helpers that are no members do, one entry for each that is not done. Broken ones are only in `broken`.
+    public let helpers: [MemberState]
+    /// The newest first. Whoever has finished something since is not in it.
+    public let broken: [BrokenWork]
     public init(
-      id: String, name: String, headName: String? = nil, headPicture: URL? = nil, head: Session? = nil,
-      sessions: [Session] = [], movedAt: [SessionID: Date] = [:], members: [Member] = [], helpers: Int = 0
+      id: String, name: String, headName: String? = nil, headPicture: Portrait? = nil, head: Session? = nil,
+      sessions: [Session] = [], movedAt: [SessionID: Date] = [:], waits: [SessionID: Wait] = [:], members: [Member] = [],
+      helpers: [MemberState] = [], broken: [BrokenWork] = []
     ) {
       self.id = id
       self.name = name
@@ -110,8 +152,10 @@ public struct ControlRoom: Sendable, Equatable {
       self.head = head
       self.sessions = sessions
       self.movedAt = movedAt
+      self.waits = waits
       self.members = members
       self.helpers = helpers
+      self.broken = broken
     }
   }
 
@@ -120,8 +164,10 @@ public struct ControlRoom: Sendable, Equatable {
     case unreachable
     /// It answers, but says nothing about the teams that can be read.
     case unreadable
-    /// What the owner wrote into `config.json` cannot be used.
+    /// What the owner wrote about the control room into `config.json` cannot be used.
     case settings
+    /// Nothing in `config.json` can be read.
+    case file
   }
 
   public let host: String
@@ -130,7 +176,7 @@ public struct ControlRoom: Sendable, Equatable {
   /// Set when the last look failed. Everything here is then about `readAt`, not about now.
   public var trouble: Trouble?
   public let center: Team
-  /// In the order of their folders, so that each keeps its place whatever happens in it.
+  /// In the order of their folders.
   public let teams: [Team]
 
   public init(host: String, readAt: Date?, trouble: Trouble? = nil, center: Team, teams: [Team]) {
@@ -142,50 +188,62 @@ public struct ControlRoom: Sendable, Equatable {
   }
 }
 
-/// How long one may write nothing before it counts as quiet, and how long finished work is news.
+/// How long one may write nothing before it counts as quiet, and how long what has ended is news.
 private let quietAfter: TimeInterval = 600
 private let newsFor: TimeInterval = 3600
 /// The mark that work has ended can come a moment after its session is free again.
 private let settling: TimeInterval = 20
 
-/// Work that broke off, by its id, with the time it last moved. It stays over when its session turns to something else,
-/// until it moves again.
-public typealias BrokenWork = [String: Date]
+/// What a look has to know about the ones before it.
+public struct RoomMemory: Sendable, Equatable {
+  /// Work whose session was seen without it, by its id, with the stamp it had. It stays over when that session turns to
+  /// something else, until it moves again.
+  var over: [String: String] = [:]
+  var waits: [SessionID: ControlRoom.Wait] = [:]
+  var isFirst = true
+  public init() {}
+}
 
 /// Puts a report and the sessions of the same look together, as they are at `now`. `sessions` holds a row for each of
 /// `agents`. `picture` finds the owner's picture of somebody by its name.
 ///
 /// It takes time with everything another computer may send, so nothing that a request waits for may wait for this.
 public func controlRoom(
-  _ settings: ControlRoomSettings, _ report: TeamReport, agents: [AgentEntry], sessions: [Session], broken: BrokenWork = [:],
-  now: Date, picture: (String) -> URL?
-) -> (room: ControlRoom, broken: BrokenWork) {
+  _ settings: ControlRoomSettings, _ report: TeamReport, agents: [AgentEntry], sessions: [Session], memory: inout RoomMemory,
+  now: Date, picture: (String) -> ControlRoom.Portrait?
+) -> ControlRoom {
   let listed = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-  var over: BrokenWork = [:]
+  let before = memory
+  memory = RoomMemory()
+  memory.isFirst = false
+
   /// Its session still waits for it, as far as the list goes.
   func isExpected(_ record: TeamReport.Record) -> Bool {
-    guard broken[record.id] != record.movedAt, let agent = listed[record.session], agent.isActive else { return false }
+    guard before.over[record.id] != record.stamp, let agent = listed[record.session], agent.isActive else { return false }
     // Work does not survive the process that started it, and the same session can be open again in a new one.
     return agent.startedAt.map { $0.addingTimeInterval(report.clockOffset) <= record.movedAt } ?? true
   }
 
   // Nobody promises that the marks of finished work stay as they are. When several must be over and not one has a mark,
   // the marks have changed, and to call all of them broken would be a false alarm.
-  let records = report.folders.flatMap(\.records)
+  let records = report.center.records + report.folders.flatMap(\.records)
   let unmarked = Set([true, false].filter { kind in
     let same = records.filter { $0.inWorkflow == kind }
-    return !same.contains(where: \.isFinished) && same.count { !isExpected($0) } >= 3
+    return !same.contains { $0.end != nil } && same.count { !isExpected($0) } >= 3
   })
 
   func state(_ record: TeamReport.Record) -> MemberState {
     let silence = now.timeIntervalSince(record.movedAt)
-    if record.isFinished { return silence < newsFor ? .done(at: record.movedAt) : .idle }
+    switch record.end {
+    case .finished: return silence < newsFor ? .done(at: record.movedAt) : .idle
+    case .failed, .stopped: return .broken(at: record.movedAt)
+    case nil: break
+    }
     let isExpected = isExpected(record)
+    if !isExpected { memory.over[record.id] = record.stamp }
     if unmarked.contains(record.inWorkflow) { return isExpected && silence < 60 ? .working : .unknown }
     if isExpected { return silence < quietAfter ? .working : .quiet(since: record.movedAt) }
-    if silence < settling { return .working }
-    over[record.id] = record.movedAt
-    return .broken(at: record.movedAt)
+    return silence < settling ? .working : .broken(at: record.movedAt)
   }
 
   let paths = report.folders.map { report.root + "/" + $0.path }
@@ -194,11 +252,17 @@ public func controlRoom(
   var rooms: [Int?: [Session]] = [:]
   var own: Set<SessionID> = []
   for session in sessions where session.state != .gone {
-    let place = projectRoot(of: listed[session.id]?.cwd ?? session.cwd)
+    guard let agent = listed[session.id] else { continue }
+    let place = projectRoot(of: agent.cwd)
     guard place == report.root || place.hasPrefix(report.root + "/") else { continue }
-    let folder = paths.indices.filter { place == paths[$0] || place.hasPrefix(paths[$0] + "/") }.max { paths[$0].count < paths[$1].count }
+    // Background sessions that have ended stay in Claude's list for good.
+    if !agent.hasProcess, now.timeIntervalSince(report.movedAt[session.id] ?? .distantPast) > newsFor { continue }
+    let folder = deepest(paths, around: place)
     rooms[folder, default: []].append(session)
-    if place == folder.map({ paths[$0] }) ?? report.root { own.insert(session.id) }
+    if agent.hasProcess, place == folder.map({ paths[$0] }) ?? report.root { own.insert(session.id) }
+    if case .waiting = session.state {
+      memory.waits[session.id] = before.waits[session.id] ?? ControlRoom.Wait(since: now, isExact: !before.isFirst)
+    }
   }
 
   func team(_ folder: TeamReport.Folder, _ open: [Session]) -> ControlRoom.Team {
@@ -212,24 +276,49 @@ public func controlRoom(
       return (order, -(report.movedAt[session.id]?.timeIntervalSince1970 ?? 0))
     }
     let head = open.filter { own.contains($0.id) }.min { rank($0) < rank($1) }
-    let byType = Dictionary(grouping: folder.records.map { ($0, state($0)) }, by: \.0.type)
+
+    let work = folder.records.map { (record: $0, state: state($0)) }
+    let byType = Dictionary(grouping: work, by: \.record.type)
+    /// Whoever is at work counts as that, whatever else it did. Otherwise the last thing it did counts.
+    func order(_ state: MemberState) -> Int {
+      switch state {
+      case .working: 2
+      case .quiet: 1
+      case .broken, .done, .idle, .unknown: 0
+      }
+    }
     let members = folder.members.map { member in
-      // One at work wins over the others. Otherwise the last thing it did counts.
-      let latest = byType[member.name]?.max { ($0.1 == .working ? 1 : 0, $0.0.movedAt) < ($1.1 == .working ? 1 : 0, $1.0.movedAt) }
+      let latest = byType[member.name]?.max { (order($0.state), $0.record.movedAt) < (order($1.state), $1.record.movedAt) }
       return ControlRoom.Member(
-        id: member.name, role: member.role, color: member.color, state: latest?.1 ?? .idle, task: latest?.0.task,
+        id: member.name, role: member.role, color: member.color, state: latest?.state ?? .idle, task: latest?.record.task,
         picture: picture(member.name))
     }
-    let known = Set(folder.members.map(\.name))
+    let known = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let finished = byType.mapValues { $0.filter { $0.record.end == .finished }.map(\.record.movedAt).max() ?? .distantPast }
+    let broken = work.compactMap { record, state -> ControlRoom.BrokenWork? in
+      guard case .broken(let at) = state, at > finished[record.type] ?? .distantPast else { return nil }
+      let member = known[record.type]
+      return ControlRoom.BrokenWork(
+        id: record.id,
+        member: ControlRoom.Member(id: record.type, role: member?.role, color: member?.color, state: state, task: record.task, picture: member?.picture),
+        isHelper: member == nil, at: at)
+    }
+    let helpers = work.filter { known[$0.record.type] == nil }.map(\.state).filter {
+      switch $0 {
+      case .working, .quiet, .unknown: true
+      case .broken, .done, .idle: false
+      }
+    }
     let folderName = ((folder.path == "." ? report.root : folder.path) as NSString).lastPathComponent
+    let ids = Set(open.map(\.id))
     return ControlRoom.Team(
       id: folder.path, name: names?.team ?? folderName, headName: names?.head,
       headPicture: names?.picture.flatMap(picture), head: head, sessions: open,
-      movedAt: report.movedAt.filter { moved in open.contains { $0.id == moved.key } }, members: members,
-      helpers: byType.filter { !known.contains($0.key) }.values.joined().count { $0.1 == .working })
+      movedAt: report.movedAt.filter { ids.contains($0.key) }, waits: memory.waits.filter { ids.contains($0.key) }, members: members,
+      helpers: helpers, broken: broken)
   }
 
-  let center = team(TeamReport.Folder(path: "."), rooms[nil] ?? [])
+  let center = team(report.center, rooms[nil] ?? [])
   let teams = report.folders.enumerated().map { team($1, rooms[$0] ?? []) }
-  return (ControlRoom(host: settings.host, readAt: now, center: center, teams: teams), over)
+  return ControlRoom(host: settings.host, readAt: now, center: center, teams: teams)
 }

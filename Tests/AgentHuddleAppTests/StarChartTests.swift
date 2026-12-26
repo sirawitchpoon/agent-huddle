@@ -66,8 +66,19 @@ import Testing
     teams[4] = [.atWork]
     teams[5] = [.trouble]
     let chart = StarChart(teams, in: Self.sizes[0])
-    #expect(chart.teams.map(\.index) == [0, 1, 4, 5] && chart.others == [2, 3])
+    #expect(Set(chart.teams.map(\.index)) == [0, 1, 4, 5] && chart.others == [2, 3])
     let heads = [StarChart.Weight.resting, .resting, .resting, .trouble, .resting, .resting]
-    #expect(StarChart(teams, heads: heads, in: Self.sizes[0]).teams.map(\.index) == [0, 3, 4, 5])
+    #expect(StarChart(teams, heads: heads, in: Self.sizes[0]).teams.map(\.index).sorted() == [0, 3, 4, 5])
+  }
+
+  /// One of the four that rest makes room for the fifth, and the other three stay where they are.
+  @Test(arguments: [[4], [3, 4], [1, 2, 4]]) func aTeamWithNewsTakesOnePlace(busy: [Int]) {
+    var teams = Array(repeating: [StarChart.Weight.resting], count: 5)
+    let before = StarChart(teams, in: Self.sizes[0])
+    for team in busy { teams[team] = [.atWork] }
+    let after = StarChart(teams, in: Self.sizes[0])
+    func places(_ chart: StarChart) -> [Int: CGPoint] { Dictionary(uniqueKeysWithValues: chart.teams.map { ($0.index, $0.head) }) }
+    let kept = Set(places(before).keys).intersection(places(after).keys)
+    #expect(kept.count == 3 && kept.allSatisfy { places(before)[$0] == places(after)[$0] })
   }
 }

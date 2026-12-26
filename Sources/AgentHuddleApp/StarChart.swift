@@ -24,8 +24,8 @@ struct StarChart: Equatable {
   static let label = CGSize(width: 100, height: 38)
   /// The name of the team and up to two lines about who is not drawn.
   static let teamLabel = CGSize(width: 184, height: 54)
-  /// One line under the name of the centre.
-  static let centerNote = CGSize(width: 150, height: 18)
+  /// Up to two lines under the name of the centre.
+  static let centerNote = CGSize(width: 150, height: 34)
   static let gap: CGFloat = 4
 
   let center: CGPoint
@@ -43,14 +43,19 @@ struct StarChart: Equatable {
   private static func centerSize(_ dense: Bool) -> CGFloat { dense ? 64 : 80 }
 
   /// `teams` holds the weight of every member, and `heads` that of everything else in each team. Whether all are drawn depends only on how many there are, so the chart
-  /// does not change its shape when somebody starts to work.
+  /// does not change its shape when somebody starts to work, as long as there is room for everybody.
   init(_ teams: [[Weight]], heads: [Weight] = [], in size: CGSize) {
     let urgent = teams.indices.sorted {
       func weight(_ team: Int) -> Weight { max(teams[team].max() ?? .resting, heads.indices.contains(team) ? heads[team] : .resting) }
       let (one, other) = (weight($0), weight($1))
       return one == other ? $0 < $1 : one > other
     }
-    let drawn = urgent.prefix(Self.mostTeams).sorted()
+    // Each has a place of its own, and takes another one only while two teams on show have the same.
+    var slots = [Int?](repeating: nil, count: min(teams.count, Self.mostTeams))
+    let chosen = urgent.prefix(Self.mostTeams).sorted()
+    for team in chosen where slots[team % slots.count] == nil { slots[team % slots.count] = team }
+    for team in chosen where !slots.contains(team) { slots[slots.firstIndex(of: nil)!] = team }
+    let drawn = slots.compactMap(\.self)
     others = teams.indices.filter { !drawn.contains($0) }
     let place = Self.places(for: drawn.count, in: size)
     center = place.center

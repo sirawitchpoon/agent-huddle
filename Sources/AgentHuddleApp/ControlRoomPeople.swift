@@ -75,7 +75,9 @@ extension ControlRoom.Member {
   var look: PersonLook { PersonLook(state) }
   /// Claude knows members by a word in small letters.
   var name: String {
-    id.showingHiddenInProse.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    // What Claude calls somebody in a workflow who was given no name.
+    if id == "workflow-subagent" { return "ผู้ช่วยชั่วคราว" }
+    return id.showingHiddenInProse.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
   }
 
   func words(at now: Date) -> String {
@@ -113,7 +115,8 @@ func clock(_ date: Date) -> String { date.formatted(Date.FormatStyle(locale: Loc
 /// The owner's picture of somebody, or a small constellation drawn from the name, in a ring that tells the state.
 struct PersonMark: View {
   let name: String
-  let picture: URL?
+  /// Its date is part of it, so that another picture under the same name shows.
+  let picture: ControlRoom.Portrait?
   var color: String? = nil
   let look: PersonLook
   /// What shows is no longer known to be true, so nothing shines.
@@ -133,14 +136,14 @@ struct PersonMark: View {
     .overlay(alignment: look == .waiting ? .topTrailing : .bottomTrailing) { badge }
     .accessibilityHidden(true)
     .task(id: picture) {
-      if let picture { loaded = await PictureCache.load(picture) } else { loaded = nil }
+      if let picture { loaded = await PictureCache.load(picture.url) } else { loaded = nil }
     }
   }
 
   private var isDim: Bool { isPast || look.isDim }
 
   @ViewBuilder private var face: some View {
-    if let picture, let artwork = loaded ?? PictureCache.cached(picture) {
+    if let picture, let artwork = PictureCache.cached(picture.url) ?? loaded {
       Image(nsImage: artwork.image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
         .frame(width: size, height: size).clipShape(Circle())
         .saturation(isPast ? 0.25 : 1).opacity(isDim ? 0.6 : 1)

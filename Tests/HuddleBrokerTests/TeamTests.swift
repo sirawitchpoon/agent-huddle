@@ -39,17 +39,25 @@ import Testing
     return home.appending(path: ".claude/projects/" + name.joined())
   }
 
-  private func addTranscript(_ session: String, in folder: String, minutesAgo: Double) throws {
-    let file = project(base + (folder.isEmpty ? "" : "/" + folder)).appending(path: session + ".jsonl")
-    try write("{}\n", to: file)
-    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -minutesAgo * 60)], ofItemAtPath: file.path)
+  /// A row the way Claude writes it: the time comes after the message, which may hold anything.
+  private func row(_ minutesAgo: Double, cwd: String) -> String {
+    let time = Date(timeIntervalSinceNow: -minutesAgo * 60).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    return #"{"message":{"content":"say \"timestamp\":\"2020-01-01T00:00:00.000Z\""},"timestamp":"\#(time)","cwd":"\#(cwd)"}"# + "\n"
   }
 
-  private func addRecord(_ id: String, _ meta: String, session: String = "h1", team: String, below: String = "") throws {
-    let folder = project(base + "/" + team).appending(path: "\(session)/subagents/\(below)")
-    try write(meta, to: folder.appending(path: "agent-\(id).meta.json"))
-    let line = #"{"message":{"content":"say \"timestamp\":\"no\""},"cwd":"\#(base)/\#(team)","timestamp":"2026-12-26T10:00:00.000Z"}"#
-    try write(line + "\n", to: folder.appending(path: "agent-\(id).jsonl"))
+  private func addTranscript(_ session: String, in folder: String, minutesAgo: Double) throws {
+    let cwd = base + (folder.isEmpty ? "" : "/" + folder)
+    try write(row(minutesAgo, cwd: cwd), to: project(cwd).appending(path: session + ".jsonl"))
+  }
+
+  /// `project` is the folder that Claude keeps it in, when that is not the one the session ran in.
+  private func addRecord(
+    _ id: String, _ meta: String, session: String = "h1", in folder: String, below: String = "", minutesAgo: Double = 0
+  ) throws {
+    let cwd = base + (folder.isEmpty ? "" : "/" + folder)
+    let place = project(cwd).appending(path: "\(session)/subagents/\(below)")
+    try write(meta, to: place.appending(path: "agent-\(id).meta.json"))
+    try write(row(minutesAgo + 3, cwd: cwd) + row(minutesAgo, cwd: cwd), to: place.appending(path: "agent-\(id).jsonl"))
   }
 
   private func setAgents(_ json: String) throws { try write(json, to: home.appending(path: "agents.json")) }
@@ -82,17 +90,14 @@ import Testing
   @Test func whatEveryoneDoesComesFromTheRecords() async throws {
     for name in ["tovan", "suri", "bram", "noor"] { try addMember(name, to: "map") }
     try setAgents(#"[{"sessionId":"h1","status":"busy","cwd":"\#(base)/map"},{"sessionId":"c","status":"idle","cwd":"\#(base)"}]"#)
-    try addRecord("a1", #"{"agentType":"tovan","description":"Chart"}"#, team: "map")
-    try addRecord("a2", #"{"agentType":"suri","description":"Draw","finished":true}"#, team: "map")
-    try addRecord("a3", #"{"agentType":"bram","description":"Check"}"#, session: "gone", team: "map")
-    try addRecord("a4", #"{"agentType":"noor","description":"Look"}"#, team: "map", below: "workflows/wf_1")
-    try addRecord("a5", #"{"agentType":"workflow-subagent"}"#, team: "map", below: "workflows/wf_1")
+    try addRecord("a1", #"{"agentType":"tovan","description":"Chart"}"#, in: "map")
+    try addRecord("a2", #"{"agentType":"suri","description":"Draw","finished":true}"#, in: "map")
+    try addRecord("a3", #"{"agentType":"bram","description":"Check"}"#, session: "gone", in: "map", minutesAgo: 2)
+    try addRecord("a4", #"{"agentType":"noor","description":"Look"}"#, in: "map", below: "workflows/wf_1")
+    try addRecord("a5", #"{"agentType":"workflow-subagent"}"#, in: "map", below: "workflows/wf_1")
     try write(
       #"{"type":"started","agentId":"a4"}"# + "\n" + #"{"type":"result","key":"k","agentId":"a4","result":{"agentId":"a5"}}"# + "\n",
       to: project(base + "/map").appending(path: "h1/subagents/workflows/wf_1/journal.jsonl"))
-    // Long enough ago that a mark could not still be on its way.
-    let old = [FileAttributeKey.modificationDate: Date(timeIntervalSinceNow: -120)]
-    try FileManager.default.setAttributes(old, ofItemAtPath: project(base + "/map").appending(path: "gone/subagents/agent-a3.jsonl").path)
     let team = try #require(await sandbox.broker().teams()).room.teams[0]
     let states = Dictionary(uniqueKeysWithValues: team.members.map { ($0.id, $0.state) })
     #expect(states["tovan"] == .working)
@@ -100,7 +105,7 @@ import Testing
       Issue.record("\(states)")
       return
     }
-    #expect(team.helpers == 1 && team.head?.state == .working)
+    #expect(team.helpers == [.working] && team.head?.state == .working && team.broken.map(\.id) == ["a3"])
     #expect(team.members.first { $0.id == "tovan" }?.task == "Chart")
   }
 
@@ -112,8 +117,79 @@ import Testing
     for (id, folder) in sessions where id != "new" { try addTranscript(id, in: folder, minutesAgo: id == "none" ? 3000 : 5) }
     let room = try #require(await sandbox.broker().teams()).room
     #expect(Set(room.teams[0].movedAt.keys.map(\.raw)) == ["in", "below"] && room.teams[0].sessions.count == 3)
+    #expect(try abs(#require(room.teams[0].movedAt[SessionID(raw: "below")]).timeIntervalSinceNow + 300) < 10)
     #expect(Set(room.center.movedAt.keys.map(\.raw)) == ["none", "center"])
     #expect(try #require(room.teams[0].movedAt[SessionID(raw: "in")]).timeIntervalSinceNow < -290)
+  }
+
+  /// The member file lies above the folder that the session runs in, and the centre has no members at all.
+  @Test func workOfASessionElsewhereBelowTheRootIsFound() async throws {
+    try addMember("tovan", to: "map")
+    try setAgents(#"[{"sessionId":"h1","status":"busy","cwd":"\#(base)/map/docs"},{"sessionId":"c1","status":"busy","cwd":"\#(base)"}]"#)
+    try addRecord("a1", #"{"agentType":"tovan"}"#, in: "map/docs")
+    try addRecord("a2", #"{"agentType":"Explore"}"#, session: "c1", in: "")
+    let room = try #require(await sandbox.broker().teams()).room
+    #expect(room.teams[0].members[0].state == .working && room.center.helpers == [.working])
+  }
+
+  /// `/clear` gives the session a new id at once. The member goes on, and writes its next row only when its command ends.
+  @Test func workGoesOnAfterAClear() async throws {
+    try addMember("tovan", to: "map")
+    try setAgents(#"[{"sessionId":"h2","status":"busy","cwd":"\#(base)/map"}]"#)
+    try addRecord("a1", #"{"agentType":"tovan","description":"Long"}"#, session: "h1", in: "map", minutesAgo: 3)
+    #expect(try #require(await sandbox.broker().teams()).room.teams[0].broken.count == 1)
+    try write(
+      #"{"agentType":"tovan","description":"Long"}"#, to: project(base + "/map").appending(path: "h2/subagents/agent-a1.meta.json"))
+    let team = try #require(await sandbox.broker().teams()).room.teams[0]
+    #expect(team.members[0].state == .working && team.broken.isEmpty)
+  }
+
+  /// One agent of a workflow failed while the others go on. The result of another one tells about it.
+  @Test func workThatFailedInAWorkflowIsOver() async throws {
+    for name in ["tovan", "suri"] { try addMember(name, to: "map") }
+    try setAgents(#"[{"sessionId":"h1","status":"busy","cwd":"\#(base)/map"}]"#)
+    try addRecord("a1", #"{"agentType":"tovan"}"#, in: "map", below: "workflows/wf_1", minutesAgo: 5)
+    try addRecord("a2", #"{"agentType":"suri"}"#, in: "map", below: "workflows/wf_1")
+    let rows = [
+      #"{"type":"started","agentId":"a1"}"#, #"{"type":"failed","key":"k","agentId":"a1","marksFollowers":true}"#,
+      #"{"type":"result","agentId":"a2","result":{"type":"failed","agentId":"a2"}}"#, #"{"type":"res"#,
+    ]
+    try write(rows.joined(separator: "\n"), to: project(base + "/map").appending(path: "h1/subagents/workflows/wf_1/journal.jsonl"))
+    let states = try #require(await sandbox.broker().teams()).room.teams[0].members.map(\.state)
+    guard case .done = states[0], case .broken = states[1] else {
+      Issue.record("\(states)")
+      return
+    }
+  }
+
+  /// Claude finds them in folders below, and behind a link.
+  @Test func membersMayLieDeeperOrBehindALink() async throws {
+    try addMember("tovan", to: "map")
+    try write("---\nname: veda\n---\n", to: home.appending(path: "work/map/.claude/agents/more/veda.md"))
+    try write("---\nname: bram\n---\n", to: home.appending(path: "shared/agents/bram.md"))
+    try createPrivateFolder(home.appending(path: "work/linked"))
+    try FileManager.default.createSymbolicLink(
+      at: home.appending(path: "work/linked/.claude"), withDestinationURL: home.appending(path: "shared"))
+    let teams = try #require(await sandbox.broker().teams()).room.teams
+    #expect(teams.map(\.id) == ["linked", "map"] && teams.map { $0.members.map(\.id) } == [["bram"], ["veda", "tovan"]])
+  }
+
+  /// The loop that looks for a worktree around it had no end.
+  @Test func aLineBreakInANameHoldsNothingUp() async throws {
+    try addMember("tovan", to: "map")
+    try addMember("lost", to: "old\nnotes")
+    let start = ContinuousClock.now
+    #expect(try #require(await sandbox.broker().teams()).room.teams.map(\.id) == ["map"])
+    #expect(ContinuousClock.now - start < .seconds(5))
+  }
+
+  /// "No teams" would sound as if somebody had looked.
+  @Test func aRootThatCannotBeListedIsNotEmpty() async throws {
+    try addMember("tovan", to: "map")
+    let root = home.appending(path: "work").path
+    try FileManager.default.setAttributes([.posixPermissions: 0o311], ofItemAtPath: root)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root) }
+    #expect(await sandbox.broker().teams()?.room.trouble == .unreadable)
   }
 
   /// awk ends at the first file that it cannot open.
@@ -189,6 +265,28 @@ import Testing
     #expect(try object(Data(contentsOf: sandbox.paths.config))["appName"] == nil)
   }
 
+  /// The file is gone, half typed, or has something in it that only one of the two ways to read JSON lets pass.
+  @Test(arguments: [nil, #"{"controlRoom":{"#, "{\"controlRoom\":{\"host\":\"harbor\",\"root\":\"~/work\",\"names\":{\"a\":{\"head\":\"x\ty\"}}}}"])
+  func whatIsInMemoryOutlivesTheFile(then: String?) async throws {
+    let gate = #""gateLog":{"path":"~/x","asked":{"a":"b"}}"#
+    try write(#"{"controlRoom":{"host":"harbor","root":"~/work"},\#(gate)}"#, to: sandbox.paths.config)
+    let broker = sandbox.broker()
+    if let then { try write(then, to: sandbox.paths.config) } else { try FileManager.default.removeItem(at: sandbox.paths.config) }
+    try await broker.setLook(AppLook(name: "Mine"))
+    let saved = try JSONDecoder().decode(AvatarConfig.self, from: Data(contentsOf: sandbox.paths.config))
+    #expect(saved.controlRoom?.root == "~/work" && saved.gateLog?.path == "~/x" && saved.appName == "Mine")
+    let kept = try FileManager.default.contentsOfDirectory(atPath: sandbox.folder.path).filter { $0.hasPrefix("config-unreadable") }
+    #expect(kept.count == (then == nil ? 0 : 1))
+  }
+
+  @Test func aFileThatCannotBeReadIsSaidToBeSo() async throws {
+    try write(#"{"byFolder":{} "controlRoom":{"host":"harbor","root":"~/work"}}"#, to: sandbox.paths.config)
+    #expect(await sandbox.broker().teams()?.room.trouble == .file)
+    try write(#"{"gateLog":{"path":3},"controlRoom":{"host":"harbor","root":"~/work"}}"#, to: sandbox.paths.config)
+    #expect(await sandbox.broker().teams()?.room.trouble == nil)
+    #expect(await sandbox.broker().diagnose().gateLogReadable == false)
+  }
+
   @Test func settingsThatCannotBeUsedAreSaidToBeSo() async throws {
     try write(#"{"controlRoom":{"host":"harbor","root":"work"}}"#, to: sandbox.paths.config)
     #expect(try #require(await sandbox.broker().teams()).room.trouble == .settings)
@@ -246,7 +344,7 @@ import Testing
   @Test func afterOneFailedLookEverythingIsAboutThen() async throws {
     try addMember("tovan", to: "map")
     try setAgents(#"[{"sessionId":"h1","status":"busy","cwd":"\#(base)/map"}]"#)
-    try addRecord("a1", #"{"agentType":"tovan"}"#, team: "map")
+    try addRecord("a1", #"{"agentType":"tovan"}"#, in: "map")
     let broker = sandbox.broker(poll: 0.2)
     try await broker.start()
     _ = try await broker.first { $0.controlRoom?.teams.first?.members.first?.state == .working }
@@ -290,7 +388,7 @@ import Testing
     try write(
       #"{"controlRoom":{"host":"harbor","root":"~/work","names":{"map":{"picture":"tovan.png"}}}}"#, to: sandbox.paths.config)
     let team = try #require(await sandbox.broker().teams()).room.teams[0]
-    #expect(team.members.map { $0.picture?.lastPathComponent } == ["tovan.png", nil])
-    #expect(team.headPicture?.lastPathComponent == "tovan.png")
+    #expect(team.members.map { $0.picture?.url.lastPathComponent } == ["tovan.png", nil])
+    #expect(team.headPicture?.url.lastPathComponent == "tovan.png" && team.headPicture?.modified != nil)
   }
 }

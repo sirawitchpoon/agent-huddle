@@ -42,10 +42,25 @@ import Testing
     #expect(news.ended.count == 1 && news.headline == "ไม่มีคำขอค้างอยู่")
   }
 
+  /// Two teams can have somebody of the same name, and each row tells about its own.
   @Test func workThatBrokeOffIsListedTheLastOneFirst() {
-    func member(_ id: String, _ ago: Double) -> ControlRoom.Member { .init(id: id, state: .broken(at: now.addingTimeInterval(-ago))) }
-    let news = RoomNews(room([], members: [member("old", 900), .init(id: "fine", state: .working), member("new", 60)]))
-    #expect(news.broken.map(\.member.id) == ["new", "old"])
+    func team(_ id: String, _ ago: Double) -> ControlRoom.Team {
+      let work = ControlRoom.BrokenWork(id: id, member: .init(id: "reviewer", task: "Task \(id)"), at: now.addingTimeInterval(-ago))
+      return ControlRoom.Team(id: id, name: id, broken: [work])
+    }
+    let news = RoomNews(ControlRoom(host: "harbor", readAt: now, center: .init(id: ".", name: "work"), teams: [team("old", 900), team("new", 60)]))
+    #expect(news.broken.map(\.work.member.task) == ["Task new", "Task old"] && news.broken.map(\.team.id) == ["new", "old"])
+  }
+
+  /// The one that waited already when nobody had looked before may have waited for hours.
+  @Test func whoeverHasWaitedLongestComesFirst() {
+    func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+    let sessions = ["new", "old", "long"].map { session($0, .waiting("x")) }
+    let team = ControlRoom.Team(
+      id: "map", name: "Map", sessions: sessions, movedAt: [sessions[0].id: ago(50), sessions[1].id: ago(1), sessions[2].id: ago(90)],
+      waits: [sessions[0].id: .init(since: ago(1)), sessions[1].id: .init(since: ago(8), isExact: false), sessions[2].id: .init(since: ago(8), isExact: false)])
+    let news = RoomNews(ControlRoom(host: "harbor", readAt: now, center: .init(id: ".", name: "work"), teams: [team]))
+    #expect(news.waiting.map(\.session.title) == ["long", "old", "new"])
   }
 
   /// Three sessions in one team and helpers: the chart has one head, and the rest is told in words.
@@ -54,8 +69,9 @@ import Testing
     let members = [ControlRoom.Member(id: "m", state: .working), .init(id: "n"), .init(id: "o", state: .done(at: now))]
     let team = ControlRoom.Team(
       id: "map", name: "Map", head: head, sessions: [head, session("b", .working), session("c", .waiting("x")), session("d", .working)],
-      members: members, helpers: 2)
-    #expect(team.uncounted(drawn: [0]) == ["เสร็จ 1", "ว่าง 1", "ผู้ช่วย 2", "ห้องอื่น รอคุณ 1 ทำงาน 2"])
+      members: members, helpers: [.working, .quiet(since: now), .working])
+    // What waits comes first, because the end of the line is what gets lost.
+    #expect(team.uncounted(drawn: [0]) == ["ห้องอื่น รอคุณ 1 ทำงาน 2", "เสร็จ 1", "ว่าง 1", "ผู้ช่วย ทำงาน 2 เงียบ 1"])
     #expect(team.uncounted(drawn: [0, 1, 2]).count == 2 && team.weight == .trouble)
     #expect(ControlRoom.Team(id: ".", name: "work", head: head, sessions: [head]).uncounted(drawn: []).isEmpty)
   }
@@ -67,6 +83,7 @@ import Testing
     let then = clock(now)
     #expect(RoomNews(room([(session("a", .waiting("x")), 2)], trouble: trouble)).headline == "ตอน \(then) มี 1 เรื่องรออยู่")
     #expect(RoomNews(room([], trouble: trouble)).headline == "ตอน \(then) ไม่มีเรื่องรออยู่")
+    #expect(RoomNews(room([(session("a", .idle), 1)], trouble: trouble)).headline == "ตอน \(then) ไม่มีคำขอค้างอยู่")
   }
 
   @Test func namesGiveTheSameSignEveryTime() {
@@ -112,8 +129,8 @@ extension ClickTests {
     #expect(words.contains("Tovan ทำงาน") == (trouble == nil) && words.contains("Tovan ตอนนั้นทำงาน") == (trouble != nil))
     #expect(words.contains("Mira รอคุณ") == (trouble == nil))
     #expect(words.contains { $0.hasPrefix("ไม่รู้ว่าตอนนี้มีอะไรรอคุณไหม") } == (trouble != nil))
-    #expect(words.contains("อีก: ผู้ช่วย 2 · ห้องอื่น ทำงาน 1") == (trouble == nil))
-    #expect(words.contains("ตอนนั้นอีก: ผู้ช่วย 2 · ห้องอื่น ทำงาน 1") == (trouble != nil))
+    #expect(words.contains("อีก: ผู้ช่วย ทำงาน 1 เงียบ 1 · ห้องอื่น ทำงาน 1") == (trouble == nil))
+    #expect(words.contains("ตอนนั้นอีก: ผู้ช่วย ทำงาน 1 เงียบ 1 · ห้องอื่น ทำงาน 1") == (trouble != nil))
     #expect(words.contains("พัง 1 งาน") == (trouble == nil) && words.contains("ดึงตารางน้ำจากสถานีวัด"))
     // It was 14 minutes when that was read, and it does not grow.
     #expect(words.contains("Bram \(trouble == nil ? "" : "ตอนนั้น")เงียบ 14 นาที"))
@@ -131,6 +148,38 @@ extension ClickTests {
     let words = try await shown(ControlRoom(host: "", readAt: nil, trouble: .settings, center: .init(id: ".", name: ""), teams: []))
     #expect(words.contains { $0.hasPrefix("ใช้ค่าตั้งห้องควบคุมไม่ได้") && $0.contains("config.json") })
     #expect(!words.contains { $0.contains("ไม่มีอะไรรอคุณ") || $0.contains("กำลังอ่าน") })
+  }
+
+  @Test func aFileThatCannotBeReadIsExplained() async throws {
+    let words = try await shown(ControlRoom(host: "", readAt: nil, trouble: .file, center: .init(id: ".", name: ""), teams: []))
+    #expect(words.contains { $0.hasPrefix("อ่านไฟล์ค่าตั้งไม่ได้") && $0.contains("README") })
+  }
+
+  /// No team yet, but somebody works below the root all the same.
+  @Test func withoutATeamTheCentreShows() async throws {
+    let busy = Session(
+      id: SessionID(raw: "a"), kind: .terminal, title: "a", cwd: "/w/x", projectRoot: "/w/x", state: .working, avatar: .initials("W"), host: "harbor")
+    let words = try await shown(ControlRoom(
+      host: "harbor", readAt: Date(), center: .init(id: ".", name: "work", sessions: [busy]), teams: []))
+    #expect(words.contains("ยังไม่มีทีม") && words.contains("work ยังไม่เปิดห้อง") && words.contains("อีก: ห้องอื่น ทำงาน 1"))
+  }
+
+  /// Nothing else tells the panel under the menu bar icon about a click in a window of the same app.
+  @Test func aClickInTheControlRoomClosesThePanelUnderTheIcon() throws {
+    let store = HuddleStore(broker: RecordingBroker([]))
+    store.mode = .hidden
+    let controller = ControlRoomWindow(store: store, level: .behindEverything)
+    store.onChange = { controller.refresh() }
+    store.roomOpen = true
+    let window = try #require(controller.window)
+    window.alphaValue = 0.02
+    defer { window.close() }
+    store.iconClicked()
+    #expect(store.barOpen)
+    window.sendEvent(try #require(NSEvent.mouseEvent(
+      with: .leftMouseDown, location: CGPoint(x: 700, y: 20), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+    #expect(!store.barOpen)
   }
 
   /// A team whose head waits is drawn before the ones that rest, and what has no place there still says it waits.

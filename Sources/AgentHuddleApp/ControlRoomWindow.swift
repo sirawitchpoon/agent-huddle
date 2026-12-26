@@ -5,6 +5,15 @@ import SwiftUI
 /// windows can cover it, and while it is open the app has an icon in the Dock.
 @MainActor
 final class ControlRoomWindow: NSObject, NSWindowDelegate {
+  /// The panel under the menu bar icon closes on a click elsewhere, and hears only of clicks in other apps by itself.
+  private final class Window: NSWindow {
+    var onClick: (() -> Void)?
+    override func sendEvent(_ event: NSEvent) {
+      if event.type == .leftMouseDown || event.type == .rightMouseDown { onClick?() }
+      super.sendEvent(event)
+    }
+  }
+
   private(set) var window: NSWindow?
   private let store: HuddleStore
   private let level: NSWindow.Level
@@ -33,9 +42,10 @@ final class ControlRoomWindow: NSObject, NSWindowDelegate {
   }
 
   private func open() {
-    let window = NSWindow(
+    let window = Window(
       contentRect: CGRect(origin: .zero, size: ControlRoomView.usual),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+    window.onClick = { [weak store] in store?.clickedElsewhere() }
     window.title = "ห้องควบคุม"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
@@ -69,9 +79,6 @@ final class ControlRoomWindow: NSObject, NSWindowDelegate {
       NSApp.setActivationPolicy(.accessory)
     }
   }
-
-  /// The panel under the menu bar icon closes on a click elsewhere, and hears only of clicks in other apps by itself.
-  func windowDidBecomeKey(_ notification: Notification) { store.clickedElsewhere() }
 
   /// Covered or minimized, nobody looks at it, and the other computer is left in peace.
   func windowDidChangeOcclusionState(_ notification: Notification) {

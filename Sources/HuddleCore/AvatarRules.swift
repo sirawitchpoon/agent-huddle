@@ -130,6 +130,7 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
   public var controlRoom: ControlRoomSettings?
   /// There is something under that name, but nothing that can be used.
   public private(set) var controlRoomIsUnusable = false
+  public private(set) var gateLogIsUnusable = false
 
   package enum CodingKeys: String, CodingKey, CaseIterable {
     case defaultPicture, byFolder, bySession, appName, appPicture, gateLog, hosts, controlRoom
@@ -166,7 +167,8 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     bySession = try values.decodeIfPresent([String: Picture].self, forKey: .bySession) ?? [:]
     appName = try values.decodeIfPresent(String.self, forKey: .appName)
     appPicture = try values.decodeIfPresent(Picture.self, forKey: .appPicture)
-    gateLog = try values.decodeIfPresent(GateLogSettings.self, forKey: .gateLog)
+    gateLog = try? values.decode(GateLogSettings.self, forKey: .gateLog)
+    gateLogIsUnusable = gateLog == nil && values.contains(.gateLog)
     hosts = ((try? values.decode([HostEntry].self, forKey: .hosts)) ?? [])
       .compactMap(\.name).filter(isHostName).withoutRepeats
     controlRoom = try? values.decode(ControlRoomSettings.self, forKey: .controlRoom)

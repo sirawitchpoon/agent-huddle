@@ -60,7 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// Opening the app again is the way back when the menu bar is too full to show the icon. A click in the Dock, where the
   /// app is only while the control room is open, means that window.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    if store.roomOpen { controlRoom.bringToFront() } else { store.setBarOpen(true) }
+    if store.roomOpen { controlRoom.bringToFront() }
+    if !store.roomOpen || statusIcon.frame == nil { store.setBarOpen(true) }
     return false
   }
 
