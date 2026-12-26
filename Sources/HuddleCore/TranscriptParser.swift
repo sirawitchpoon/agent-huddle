@@ -57,7 +57,7 @@ private func toolUse(_ object: JSONObject, idKey: String) -> ToolUse? {
   return ToolUse(id: id, name: name, input: canonicalJSON(object.object("input") ?? [:]) ?? Data())
 }
 
-private func parseTime(_ text: String) -> Date? {
+func parseTime(_ text: String) -> Date? {
   try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
 }
 

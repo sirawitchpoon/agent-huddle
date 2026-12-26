@@ -10,6 +10,7 @@ let usage = """
                              dismiss <id>
                              quit
   huddlectl serve --list   print the sessions once and exit
+  huddlectl teams          print the teams of the control room once and exit
   huddlectl doctor         say which sources can be read, in counts only
   """
 
@@ -17,6 +18,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["serve"]: await serve()
 case ["serve", "--list"]: await list()
+case ["teams"]: await teams()
 case ["doctor"]: await doctor()
 default:
   print(usage)
@@ -84,6 +86,17 @@ func list() async {
   print("\(sessions.count) sessions, \(linked) with a Desktop title and link, \(remote) on other computers")
 }
 
+func teams() async {
+  guard let (room, unreadable) = await Broker().teams() else { return print("no controlRoom in config.json") }
+  if let trouble = room.trouble { return print("\(room.host): \(trouble)") }
+  for team in [room.center] + room.teams {
+    let head = team.head.map { "\($0.state)" } ?? "not open"
+    print("\(team.name.showingHiddenInProse)\t\(team.id.showingHiddenInProse)\t\(head)\t\(team.moreSessions) more, \(team.helpers) helpers")
+    for member in team.members { print("  \(member.id)\t\(member.state)\t\(member.task ?? "")") }
+  }
+  print("\(room.teams.count) teams, \(room.teams.map(\.members.count).reduce(0, +)) members, \(unreadable) records cannot be read")
+}
+
 func doctor() async {
   let paths = Paths()
   let report = await Broker(paths: paths).diagnose()
@@ -94,6 +107,11 @@ func doctor() async {
   for host in report.hosts {
     let name = host.name.padding(toLength: max(17, host.name.count), withPad: " ", startingAt: 0)
     print("host \(name)  \(host.sessions.map { "\($0) sessions" } ?? "cannot be read")")
+  }
+  if let (room, unreadable) = await Broker(paths: paths).teams() {
+    let members = room.teams.map(\.members.count).reduce(0, +)
+    let read = "\(room.teams.count) teams, \(members) members, \(unreadable) records cannot be read"
+    print("control room            \(room.trouble.map { "\($0)" } ?? read)")
   }
   print("broker                  \(report.brokerRunning ? "running" : "not running")")
   let hook = paths.support.appending(path: "bin/huddle-hook").path

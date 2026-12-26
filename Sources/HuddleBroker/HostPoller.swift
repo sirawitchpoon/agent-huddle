@@ -7,6 +7,8 @@ actor HostPoller {
   struct Look: Sendable {
     let agents: [AgentEntry]
     let transcripts: [SessionID: TranscriptState]
+    /// Nil when nobody asked for it, and when it did not arrive as a whole. The sessions count all the same.
+    let teams: TeamReport?
   }
 
   private let host: String
@@ -29,16 +31,18 @@ actor HostPoller {
   /// The sessions, and what was added to the transcripts of those that worked or waited at the last look. One that has
   /// stopped is read once more, for how its turn ended. What cannot be read stays as it was.
   ///
-  /// It is one connection for both. Some servers turn away whoever opens six within half a minute.
+  /// With the folder that holds the teams, they come as well.
+  ///
+  /// It is one connection for everything. Some servers turn away whoever opens six within half a minute.
   ///
   /// Nil when the computer does not answer, has no `claude`, or sends something else.
-  func look() async -> Look? {
+  func look(teamsIn root: String? = nil) async -> Look? {
     looks += 1
     // Each look starts with another session, or the first could use up what a look may bring every time.
     let first = wanted.isEmpty ? 0 : looks % wanted.count
     let places = (wanted[first...] + wanted[..<first]).map { "\($0.raw):\(tails[$0]?.offset ?? 0)" }
-    guard let (pieces, rest) = await ask(places).map(transcriptPieces),
-      let agents = rest.starts(with: listMark) ? AgentEntry.parseList(rest.dropFirst(listMark.count), host: host) : nil
+    guard let (pieces, rest) = await ask(places, teamsIn: root).map(transcriptPieces),
+      let (teams, list) = teamsAndList(rest), let agents = AgentEntry.parseList(list, host: host)
     else { return nil }
     for piece in pieces where wanted.contains(piece.session) {
       tails[piece.session, default: TranscriptTail()].add(piece.bytes, from: piece.start)
@@ -51,11 +55,13 @@ actor HostPoller {
     isBehind = wanted.contains { active.contains($0) && !asked.contains($0) }
     let listed = Set(agents.map(\.id))
     tails = tails.filter { listed.contains($0.key) }
-    return Look(agents: agents, transcripts: tails.mapValues(\.state))
+    return Look(
+      agents: agents, transcripts: tails.mapValues(\.state),
+      teams: root == nil ? nil : TeamReport.parse(teams, receivedAt: Date()))
   }
 
   /// What the script prints there, without anything a login shell says first.
-  private func ask(_ places: [String]) async -> Data? {
+  private func ask(_ places: [String], teamsIn root: String?) async -> Data? {
     let options = [
       "BatchMode=yes", "ConnectTimeout=5", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no",
       // A connection that we open for others to share would stay behind and hold on to our pipe.
@@ -72,8 +78,8 @@ actor HostPoller {
     let command = (["/bin/sh -s"] + places).joined(separator: " ")
     // There is some room for the first lines of the pieces, and for what a login shell says.
     let output = await run(
-      ssh, ["-T"] + options.flatMap { ["-o", $0] } + ["--", host, command], environment, input: Data(script.utf8),
-      timeout: 10, limit: mostAtOnce + mostOfTheList + 65536)
+      ssh, ["-T"] + options.flatMap { ["-o", $0] } + ["--", host, command], environment, input: Data(script(teamsIn: root).utf8),
+      timeout: 10, limit: mostAtOnce + mostOfTheTeams + mostOfTheList + 65536)
     guard let output, let start = output.firstRange(of: Data((greeting + "\n").utf8)) else { return nil }
     return Data(output[start.upperBound...])
   }
@@ -87,14 +93,15 @@ private let greeting = "agent-huddle-reply"
 private let backlog = 512 << 10
 private let mostAtOnce = 2 << 20
 private let mostOfTheList = 256 << 10
-/// Stands between the transcripts and the list of the sessions.
-private let listMark = Data("list\n".utf8)
+/// Stands on a line of its own before the list of the sessions. What the teams say comes before it.
+private let listMark = "list"
 
 /// Plain sh, for macOS and Linux. It gets `<session>:<offset>` for each transcript and prints what `transcriptPieces`
 /// reads, then the list. A piece that no longer fits into this look comes with a later one. A file shorter than the offset
 /// is a new one. The names of the folders start with a dash, hence the `./`. Nothing in here may read stdin, where the
 /// rest of the script is.
-private let script = """
+private func script(teamsIn root: String?) -> String {
+  """
   PATH="$PATH:\(Paths.usualFolders(home: "$HOME").joined(separator: ":"))"
   export PATH CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
   command -v claude >/dev/null || exit 1
@@ -118,10 +125,20 @@ private let script = """
         break
       done
     done
+    \(root.map(teamScript) ?? "")
   fi
-  cd / && echo list && exec claude agents --json --all </dev/null
+  cd / && echo \(listMark) && exec claude agents --json --all </dev/null
 
   """
+}
+
+/// Nil without the mark, which means that the script did not get that far.
+func teamsAndList(_ reply: Data) -> (teams: Data, list: Data)? {
+  let mark = Data((listMark + "\n").utf8)
+  if reply.starts(with: mark) { return (Data(), Data(reply.dropFirst(mark.count))) }
+  guard let found = reply.firstRange(of: Data("\n".utf8) + mark) else { return nil }
+  return (Data(reply[..<found.lowerBound]), Data(reply[found.upperBound...]))
+}
 
 typealias TranscriptPiece = (session: SessionID, start: UInt64, bytes: Data)
 

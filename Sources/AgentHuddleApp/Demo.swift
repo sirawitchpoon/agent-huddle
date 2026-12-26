@@ -69,6 +69,8 @@ actor DemoBroker: HuddleBroker {
     publish()
   }
 
+  func setRoomOpen(_ open: Bool) {}
+
   private func finish(_ id: RequestID) {
     guard let request = snapshot.requests.first(where: { $0.id == id }) else { return }
     snapshot.requests.removeAll { $0.id == id }

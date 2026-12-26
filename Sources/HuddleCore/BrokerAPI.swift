@@ -13,11 +13,13 @@ public struct Snapshot: Sendable, Equatable {
   public var usage: PlanUsage?
   /// The other computers that can be switched on, and those that are.
   public var hosts: [RemoteHost]
+  /// Nil when the owner has set none up.
+  public var controlRoom: ControlRoom?
 
   public init(
     revision: UInt64 = 0, sessions: [Session] = [], requests: [PendingRequest] = [], look: AppLook = AppLook(),
     defaultPicture: Picture? = nil, library: [LibraryPicture] = [], usage: PlanUsage? = nil,
-    hosts: [RemoteHost] = []
+    hosts: [RemoteHost] = [], controlRoom: ControlRoom? = nil
   ) {
     self.revision = revision
     self.sessions = sessions
@@ -27,6 +29,7 @@ public struct Snapshot: Sendable, Equatable {
     self.library = library
     self.usage = usage
     self.hosts = hosts
+    self.controlRoom = controlRoom
   }
 
   public static let empty = Snapshot()
@@ -69,4 +72,6 @@ public protocol HuddleBroker: Sendable {
   func removeFromLibrary(_ picture: URL) async throws
   /// Shows the sessions of another computer as well, or no longer.
   func setHost(_ name: String, on: Bool) async throws
+  /// Somebody looks at the control room now, or no longer. It is read more often meanwhile.
+  func setRoomOpen(_ open: Bool) async
 }

@@ -556,6 +556,7 @@ actor RecordingBroker: HuddleBroker {
     hosts.append(RemoteHost(name: name, isOn: false))
     publish()
   }
+  func setRoomOpen(_ open: Bool) {}
   func setHost(_ name: String, on: Bool) {
     guard let index = hosts.firstIndex(where: { $0.name == name }) else { return }
     hosts[index] = RemoteHost(name: name, isOn: on, contact: on ? .unreachable(since: Date()) : .never)

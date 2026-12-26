@@ -14,13 +14,15 @@ public struct AgentEntry: Sendable, Equatable {
   /// `working`, `blocked`, `done`, `failed` or `stopped`, for background sessions.
   public let state: String?
   public let waitingFor: String?
+  /// When its process started, by the clock of that computer.
+  public var startedAt: Date? = nil
 
   /// The same session just after its prompt was answered, for a list that was read before the answer.
   public var resumed: AgentEntry {
     guard status == "waiting" || state == "blocked" else { return self }
     return AgentEntry(
       id: id, host: host, jobID: jobID, cwd: cwd, name: name, status: "busy", state: jobID == nil ? state : "working",
-      waitingFor: nil)
+      waitingFor: nil, startedAt: startedAt)
   }
 
   /// It works or waits for somebody.
@@ -45,7 +47,8 @@ public struct AgentEntry: Sendable, Equatable {
       return AgentEntry(
         id: SessionID(raw: id), host: host, jobID: text("kind") == "background" ? text("id") : nil,
         cwd: text("cwd") ?? "", name: text("name"), status: text("status"), state: text("state"),
-        waitingFor: text("waitingFor"))
+        waitingFor: text("waitingFor"),
+        startedAt: (row["startedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
     }
   }
 }

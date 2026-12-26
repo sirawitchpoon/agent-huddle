@@ -126,9 +126,12 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
   public var gateLog: GateLogSettings?
   /// Other computers whose sessions are shown, by the names that ssh has for them.
   public var hosts: [String]
+  /// Set by hand, see `ControlRoomSettings`.
+  public var controlRoom: ControlRoomSettings?
   public init(
     defaultPicture: Picture? = nil, byFolder: [String: Picture] = [:], bySession: [String: Picture] = [:],
-    appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil, hosts: [String] = []
+    appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil, hosts: [String] = [],
+    controlRoom: ControlRoomSettings? = nil
   ) {
     self.defaultPicture = defaultPicture
     self.byFolder = byFolder
@@ -137,6 +140,7 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     self.appPicture = appPicture
     self.gateLog = gateLog
     self.hosts = hosts
+    self.controlRoom = controlRoom
   }
 
   /// Something in the list of hosts that cannot be one.
@@ -157,6 +161,7 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     gateLog = try values.decodeIfPresent(GateLogSettings.self, forKey: .gateLog)
     hosts = ((try? values.decode([HostEntry].self, forKey: .hosts)) ?? [])
       .compactMap(\.name).filter(isHostName).withoutRepeats
+    controlRoom = try? values.decode(ControlRoomSettings.self, forKey: .controlRoom)
   }
 }
 
