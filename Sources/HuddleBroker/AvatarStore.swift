@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 public enum AvatarError: Error, Equatable {
   case notAnImage
+  case notInLibrary
 }
 
 /// Keeps imported pictures as `avatars/<sha256>.<ext>`, so moving the original does not break a row.
@@ -15,69 +16,95 @@ struct AvatarStore {
 
   init(paths: Paths) {
     self.paths = paths
-    config = (try? Data(contentsOf: paths.config)).flatMap { try? JSONDecoder().decode(AvatarConfig.self, from: $0) }
-      ?? AvatarConfig()
+    config = Self.read(paths.config) ?? AvatarConfig()
   }
 
-  func avatar(for projectRoot: String) -> AvatarRef {
-    resolveAvatar(projectRoot: key(projectRoot), config, dir: paths.avatars)
+  /// Nil when there is no file, or none that can be understood.
+  private static func read(_ file: URL) -> AvatarConfig? {
+    (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(AvatarConfig.self, from: $0) }
   }
 
-  func hasOwnPicture(_ folder: String) -> Bool { config.byFolder[key(folder)] != nil }
+  /// What a session shows, and what that picture is set on. `desktopID` is the room of a session that Desktop knows.
+  func shown(_ session: SessionID, desktopID: String?, projectRoot: String) -> (avatar: AvatarRef, owner: PictureOwner?) {
+    resolveAvatar(
+      session: session, keys: keys(session, desktopID), projectRoot: key(projectRoot), config, dir: paths.avatars)
+  }
 
   private func key(_ folder: String) -> String { projectRoot(of: URL(filePath: folder).standardizedFileURL.path) }
 
-  var look: AppLook {
-    AppLook(
-      name: config.appName, picture: config.appPicture.map { paths.avatars.appending(path: $0.file) },
-      crop: config.appPicture?.crop ?? AvatarCrop())
-  }
+  /// Desktop's id comes first, because it stays the same when `/clear` gives the room a new session id. The session id
+  /// counts too, because the Desktop file can be found later than the session.
+  private func keys(_ session: SessionID, _ desktopID: String?) -> [String] { [desktopID, session.raw].compactMap(\.self) }
 
-  var defaultPicture: AvatarRef? {
-    config.defaultPicture.map { .picture(paths.avatars.appending(path: $0.file), $0.crop) }
-  }
+  var look: AppLook { AppLook(name: config.appName, picture: config.appPicture?.picture(in: paths.avatars)) }
+
+  var defaultPicture: Picture? { config.defaultPicture?.picture(in: paths.avatars) }
 
   mutating func set(_ look: AppLook) throws {
-    var changed = config
-    changed.appName = look.name == AppLook.standardName ? nil : look.name
-    changed.appPicture = try look.picture.map { url in
-      // The same picture again may be a new name only, and that has to work even if the file is gone.
-      let same = url == self.look.picture ? config.appPicture?.file : nil
-      return AvatarConfig.Picture(file: try same ?? importImage(url), crop: look.crop)
+    let picture = try look.picture.map(stored)
+    try change {
+      $0.appName = look.name == AppLook.standardName ? nil : look.name
+      $0.appPicture = picture
     }
-    try save(changed)
   }
 
-  mutating func set(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) throws {
-    let picture = try image.map { url in
-      let same = folder == nil && defaultPicture?.url == url ? config.defaultPicture?.file : nil
-      return AvatarConfig.Picture(file: try same ?? importImage(url), crop: crop)
+  mutating func set(_ picture: Picture?, for owner: PictureOwner, desktopID: String? = nil) throws {
+    let picture = try picture.map(stored)
+    switch owner {
+    case .session(let session):
+      let keys = keys(session, desktopID)
+      try change {
+        for key in keys { $0.bySession[key] = nil }
+        $0.bySession[keys[0]] = picture
+      }
+    case .project(let folder):
+      let key = key(folder)
+      try change { $0.byFolder[key] = picture }
+    case .everyProject:
+      try change { $0.defaultPicture = picture }
     }
-    var changed = config
-    if let folder {
-      changed.byFolder[key(folder)] = picture
-    } else {
-      changed.defaultPicture = picture
-    }
-    try save(changed)
   }
 
-  private mutating func save(_ changed: AvatarConfig) throws {
+  /// Moves what was chosen before Desktop's file was found to the room, or the next `/clear` would lose it. It is always
+  /// newer than what the room has, because a room that is known gets its picture under its own id.
+  mutating func adopt(_ rooms: [SessionID: String]) throws {
+    let late = rooms.filter { config.bySession[$0.key.raw] != nil }
+    if late.isEmpty { return }
+    try change {
+      for (session, room) in late {
+        if let picture = $0.bySession.removeValue(forKey: session.raw) { $0.bySession[room] = picture }
+      }
+    }
+  }
+
+  /// A picture of ours is not read again, so a new name, crop or colour can be saved even when its file is gone.
+  private func stored(_ picture: Picture) throws -> AvatarConfig.Picture {
+    let ours = picture.url.deletingLastPathComponent().standardizedFileURL.path == paths.avatars.standardizedFileURL.path
+    let file = try ours ? picture.url.lastPathComponent : importImage(picture.url)
+    return AvatarConfig.Picture(file: file, crop: picture.crop, tile: picture.tile)
+  }
+
+  /// Starts from the file as it is now, because the owner edits it by hand as well. One that cannot be understood is kept
+  /// under another name before a new one takes its place.
+  private mutating func change(_ edit: (inout AvatarConfig) -> Void) throws {
+    let saved = Self.read(paths.config)
+    var changed = saved ?? config
+    edit(&changed)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    let data = try encoder.encode(changed)
     try createPrivateFolder(paths.support)
-    try encoder.encode(changed).write(to: paths.config, options: .atomic)
+    if saved == nil, FileManager.default.fileExists(atPath: paths.config.path) {
+      let kept = "config-unreadable-\(Int(Date().timeIntervalSince1970 * 1000)).json"
+      try FileManager.default.copyItem(at: paths.config, to: paths.support.appending(path: kept))
+    }
+    try data.write(to: paths.config, options: .atomic)
     config = changed
   }
 
   private func importImage(_ url: URL) throws -> String {
     let data = try Data(contentsOf: url)
-    // The content decides, not the file name.
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      CGImageSourceCreateImageAtIndex(source, 0, nil) != nil,
-      let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
-      let ext = type.preferredFilenameExtension
-    else { throw AvatarError.notAnImage }
+    guard let ext = imageExtension(of: data) else { throw AvatarError.notAnImage }
     let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + "." + ext
     let copy = paths.avatars.appending(path: name)
     if !FileManager.default.fileExists(atPath: copy.path) {
@@ -87,6 +114,13 @@ struct AvatarStore {
     }
     return name
   }
+}
+
+/// Nil when the bytes are no image. The content decides, not the file name.
+func imageExtension(of data: Data) -> String? {
+  guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
+  else { return nil }
+  return CGImageSourceGetType(source).flatMap { UTType($0 as String) }?.preferredFilenameExtension
 }
 
 func createPrivateFolder(_ url: URL) throws {

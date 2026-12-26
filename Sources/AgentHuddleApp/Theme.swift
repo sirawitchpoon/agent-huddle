@@ -62,11 +62,12 @@ struct PressStyle: ButtonStyle {
   }
 }
 
-/// A picture that rises to meet the pointer.
+/// A picture that rises to meet the pointer. The view that draws it lets clicks through, so the shape is what takes them.
 struct LiftStyle: ButtonStyle {
   @State private var hovering = false
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
+      .contentShape(Rectangle())
       .scaleEffect(configuration.isPressed ? 0.95 : hovering ? 1.14 : 1)
       .animation(.spring(duration: 0.25, bounce: 0.35), value: hovering)
       .animation(.spring(duration: 0.2), value: configuration.isPressed)

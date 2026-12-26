@@ -110,7 +110,7 @@ enum FinderIcon {
     // A picture that cannot be read counts as none, or this would write to the bundle again and again.
     let image = look.image(size: 512)
     let wanted = image.flatMap { _ in look.picture }.map {
-      "\($0.lastPathComponent) \(look.crop.centerX) \(look.crop.centerY) \(look.crop.zoom)"
+      "\($0.url.lastPathComponent) \($0.crop.centerX) \($0.crop.centerY) \($0.crop.zoom)" + ($0.tile.map { " \($0.text)" } ?? "")
     }
     let isSet = FileManager.default.fileExists(atPath: bundle.appending(path: marker).path)
     if wanted == defaults.string(forKey: "finderIcon"), isSet == (wanted != nil) { return }

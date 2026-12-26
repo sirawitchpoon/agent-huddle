@@ -140,7 +140,7 @@ struct MenuBarTests {
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = try picture(in: folder)
     func middle(_ centerX: Double) throws -> CGFloat {
-      let image = try #require(AppLook(picture: file, crop: AvatarCrop(centerX: centerX)).image(size: 18))
+      let image = try #require(AppLook(picture: Picture(url: file, crop: AvatarCrop(centerX: centerX))).image(size: 18))
       let data = try #require(image.tiffRepresentation)
       let bitmap = try #require(NSBitmapImageRep(data: data))
       let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
@@ -148,7 +148,7 @@ struct MenuBarTests {
     }
     #expect(try middle(0.2) < 0.1)
     #expect(try middle(0.8) > 0.9)
-    #expect(AppLook(picture: folder.appending(path: "gone.png")).image(size: 18) == nil)
+    #expect(AppLook(picture: Picture(url: folder.appending(path: "gone.png"))).image(size: 18) == nil)
   }
 
   @Test func theBundleGetsThePictureAndCanGiveItBack() throws {
@@ -158,13 +158,13 @@ struct MenuBarTests {
     try FileManager.default.createDirectory(at: bundle.appending(path: "Contents"), withIntermediateDirectories: true)
     let defaults = try #require(UserDefaults(suiteName: "ah-test-\(UUID().uuidString)"))
     let marker = bundle.appending(path: "Icon\r").path
-    FinderIcon.apply(AppLook(picture: try picture(in: folder)), to: bundle, defaults: defaults)
+    FinderIcon.apply(AppLook(picture: Picture(url: try picture(in: folder))), to: bundle, defaults: defaults)
     #expect(FileManager.default.fileExists(atPath: marker))
     FinderIcon.apply(AppLook(), to: bundle, defaults: defaults)
     #expect(!FileManager.default.fileExists(atPath: marker))
 
     // A picture that is gone counts as none, and is not tried again with every snapshot.
-    let lost = AppLook(picture: folder.appending(path: "gone.png"))
+    let lost = AppLook(picture: Picture(url: folder.appending(path: "gone.png")))
     FinderIcon.apply(lost, to: bundle, defaults: defaults)
     #expect(!FileManager.default.fileExists(atPath: marker) && defaults.string(forKey: "finderIcon") == nil)
   }

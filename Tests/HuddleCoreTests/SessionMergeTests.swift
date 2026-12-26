@@ -14,7 +14,7 @@ import Testing
       transcripts: Dictionary(uniqueKeysWithValues: transcripts.map { (SessionID(raw: $0.key), $0.value) }),
       requests: requests,
       requestCwds: Dictionary(uniqueKeysWithValues: cwds.map { (SessionID(raw: $0.key), $0.value) }),
-      avatar: { .initials($0) })
+      picture: { _, _, root in (.initials(root), nil) })
   }
 
   @Test func desktopGivesTitleLinkAndProject() throws {
@@ -94,9 +94,11 @@ import Testing
 
 @Suite struct AvatarRuleTests {
   private let dir = URL(filePath: "/avatars")
-  private func file(_ project: String, _ config: AvatarConfig) -> String? {
-    guard case .picture(let url, _) = resolveAvatar(projectRoot: project, config, dir: dir) else { return nil }
-    return url.path
+  private func resolve(_ project: String, _ config: AvatarConfig, keys: [String] = ["one"]) -> (avatar: AvatarRef, owner: PictureOwner?) {
+    resolveAvatar(session: SessionID(raw: "one"), keys: keys, projectRoot: project, config, dir: dir)
+  }
+  private func file(_ project: String, _ config: AvatarConfig, keys: [String] = ["one"]) -> String? {
+    resolve(project, config, keys: keys).avatar.picture?.url.path
   }
 
   @Test func theLongestFolderWins() {
@@ -108,14 +110,29 @@ import Testing
     #expect(file("/dev/app/sub", config) == "/avatars/app.png")
     #expect(file("/dev/application", config) == "/avatars/dev.png")
     #expect(file("/other", config) == nil)
-    #expect(resolveAvatar(projectRoot: "/dev/app", config, dir: dir) == .picture(URL(filePath: "/avatars/app.png"), crop))
+    #expect(resolve("/dev/app", config).avatar == .picture(Picture(url: URL(filePath: "/avatars/app.png"), crop: crop)))
   }
 
-  @Test func theDefaultPictureComesBeforeInitials() {
-    var config = AvatarConfig()
-    #expect(resolveAvatar(projectRoot: "/x/agent-huddle", config, dir: dir) == .initials("AH"))
-    config.defaultPicture = .init(file: "d.png", crop: .init())
-    #expect(file("/x/agent-huddle", config) == "/avatars/d.png")
+  @Test func theSessionComesBeforeTheFolderTheDefaultAndInitials() {
+    var config = AvatarConfig(
+      defaultPicture: .init(file: "d.png", crop: .init()), byFolder: ["/dev/app": .init(file: "app.png", crop: .init())],
+      bySession: ["one": .init(file: "one.png", crop: .init()), "two": .init(file: "two.png", crop: .init())])
+    #expect(file("/dev/app", config) == "/avatars/one.png" && resolve("/dev/app", config).owner == .session(SessionID(raw: "one")))
+    config.bySession["one"] = nil
+    #expect(file("/dev/app", config) == "/avatars/app.png" && resolve("/dev/app", config).owner == .project("/dev/app"))
+    // The picture of a folder further up is not this project's to take away.
+    #expect(file("/dev/app/sub", config) == "/avatars/app.png" && resolve("/dev/app/sub", config).owner == nil)
+    config.byFolder = [:]
+    #expect(file("/dev/app", config) == "/avatars/d.png" && resolve("/dev/app", config).owner == nil)
+    config.defaultPicture = nil
+    #expect(resolve("/dev/app", config).avatar == .initials("AP") && resolve("/dev/app", config).owner == nil)
+  }
+
+  @Test func theFirstKeyWithAPictureCounts() {
+    let config = AvatarConfig(bySession: ["room": .init(file: "room.png", crop: .init()), "one": .init(file: "one.png", crop: .init())])
+    #expect(file("/x", config, keys: ["room", "one"]) == "/avatars/room.png")
+    #expect(file("/x", config, keys: ["elsewhere", "one"]) == "/avatars/one.png")
+    #expect(file("/x", config, keys: ["elsewhere"]) == nil)
   }
 
   @Test(arguments: [
@@ -123,7 +140,7 @@ import Testing
     ("/", "?"), ("", "?"),
   ])
   func initials(project: String, expected: String) {
-    #expect(resolveAvatar(projectRoot: project, .init(), dir: dir) == .initials(expected))
+    #expect(resolve(project, .init()).avatar == .initials(expected))
   }
 
   @Test func worktreesBelongToTheirProject() {
@@ -131,6 +148,18 @@ import Testing
     #expect(projectRoot(of: "/dev/app/") == "/dev/app")
     #expect(projectRoot(of: "/dev/app") == "/dev/app")
   }
+}
+
+@Suite struct TileColorTests {
+  private func decode(_ json: String) -> TileColor? { try? JSONDecoder().decode(TileColor.self, from: Data(json.utf8)) }
+
+  @Test func aColourIsStoredAsText() throws {
+    #expect(String(decoding: try JSONEncoder().encode(TileColor(hex: 0x0EA5E9)), as: UTF8.self) == ##""#0EA5E9""##)
+    #expect(decode(##""#0ea5e9""##) == TileColor(hex: 0x0EA5E9))
+  }
+
+  @Test(arguments: [##""0EA5E9""##, ##""#FFF""##, ##""#GG0000""##, ##""#+12345""##, ##""#0EA5E9FF""##, #""""#, "7", "null"])
+  func anythingElseIsNoColour(json: String) { #expect(decode(json) == nil) }
 }
 
 @Suite struct AppLookTests {

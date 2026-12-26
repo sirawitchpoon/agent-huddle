@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     if demo {
-      store = HuddleStore(broker: DemoBroker())
+      store = HuddleStore(broker: DemoBroker(Demo.snapshot))
     } else {
       let broker = Broker()
       self.broker = broker

@@ -32,10 +32,10 @@ private let allowed = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"
     let broker = sandbox.broker()
     try await broker.start()
     _ = try await broker.first { $0.sessions.count == 2 }
-    try await broker.setAvatar(URL(filePath: "/Library/User Pictures/Animals/Owl.heic"), crop: .init(), forFolder: "/p/one")
-    _ = try await broker.first { $0.sessions.map(\.hasOwnPicture) == [true, false] }
-    try await broker.setAvatar(nil, crop: .init(), forFolder: "/p/one")
-    _ = try await broker.first { $0.sessions.map(\.hasOwnPicture) == [false, false] }
+    try await broker.setAvatar(.owl, for: .project("/p/one"))
+    _ = try await broker.first { $0.sessions.map(\.pictureOwner) == [.project("/p/one"), nil] }
+    try await broker.setAvatar(nil, for: .project("/p/one"))
+    _ = try await broker.first { $0.sessions.map(\.pictureOwner) == [nil, nil] }
     await broker.stop()
   }
 

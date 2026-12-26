@@ -7,22 +7,37 @@ public struct Snapshot: Sendable, Equatable {
   public var requests: [PendingRequest]
   public var look: AppLook
   /// Shown for projects without a picture of their own. Nil means their initials.
-  public var defaultPicture: AvatarRef?
+  public var defaultPicture: Picture?
+  /// By name, in the order Finder has.
+  public var library: [LibraryPicture]
   public var usage: PlanUsage?
 
   public init(
     revision: UInt64 = 0, sessions: [Session] = [], requests: [PendingRequest] = [], look: AppLook = AppLook(),
-    defaultPicture: AvatarRef? = nil, usage: PlanUsage? = nil
+    defaultPicture: Picture? = nil, library: [LibraryPicture] = [], usage: PlanUsage? = nil
   ) {
     self.revision = revision
     self.sessions = sessions
     self.requests = requests
     self.look = look
     self.defaultPicture = defaultPicture
+    self.library = library
     self.usage = usage
   }
 
   public static let empty = Snapshot()
+}
+
+/// A picture the owner keeps at hand to choose from.
+public struct LibraryPicture: Sendable, Equatable, Identifiable {
+  /// The file name without its extension.
+  public let name: String
+  public let url: URL
+  public var id: URL { url }
+  public init(name: String, url: URL) {
+    self.name = name
+    self.url = url
+  }
 }
 
 public enum AnswerResult: Sendable, Equatable {
@@ -41,7 +56,11 @@ public protocol HuddleBroker: Sendable {
   func answer(_ id: RequestID, _ decision: Decision, seenDigest: String) async -> AnswerResult
   /// Lets go of the request. Claude's own prompt stays.
   func dismiss(_ id: RequestID) async
-  /// A nil image clears the picture. A nil folder means projects without a picture of their own.
-  func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) async throws
+  /// Nil takes the picture away from its owner.
+  func setAvatar(_ picture: Picture?, for owner: PictureOwner) async throws
   func setLook(_ look: AppLook) async throws
+  /// Copies the image into the library and gives its place there, which is the one it had if it was in there already.
+  func addToLibrary(_ image: URL) async throws -> URL
+  /// Moves it to the Trash. Sessions that show it keep their picture.
+  func removeFromLibrary(_ picture: URL) async throws
 }

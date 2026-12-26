@@ -58,10 +58,11 @@ public struct DesktopEntry: Sendable, Equatable {
 }
 
 /// Joins the sources into rows, in the order Claude lists them. `requestCwds` gives a session that asks something
-/// a row even when Claude's list is missing it.
+/// a row even when Claude's list is missing it. `picture` gets the Desktop room id too, for a session that has one.
 public func mergeSessions(
   agents: [AgentEntry], desktop: [SessionID: DesktopEntry], transcripts: [SessionID: TranscriptState],
-  requests: [PendingRequest], requestCwds: [SessionID: String], avatar: (_ projectRoot: String) -> AvatarRef
+  requests: [PendingRequest], requestCwds: [SessionID: String],
+  picture: (_ session: SessionID, _ desktopID: String?, _ projectRoot: String) -> (avatar: AvatarRef, owner: PictureOwner?)
 ) -> [Session] {
   let openCounts = Dictionary(grouping: requests.filter { $0.phase == .open }, by: \.session).mapValues(\.count)
   var seen: Set<SessionID> = []
@@ -93,10 +94,11 @@ public func mergeSessions(
     }
     let folder = (root as NSString).lastPathComponent
     let title = [file?.title, name, folder].compactMap(\.self).first { !$0.isEmpty } ?? id.raw
+    let shown = picture(id, file?.localID, root)
     return Session(
       id: id, kind: kind, title: title, cwd: cwd, projectRoot: root, state: state,
       nowDoing: active ? current : nil, lastCommand: transcript.lastCommand, steps: steps,
-      avatar: avatar(root), open: open)
+      avatar: shown.avatar, pictureOwner: shown.owner, open: open)
   }
 
   let listed = agents.compactMap { row($0.id, cwd: $0.cwd, name: $0.name, agent: $0) }

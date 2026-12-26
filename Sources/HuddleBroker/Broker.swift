@@ -37,6 +37,7 @@ public actor Broker: HuddleBroker {
   private let tailer: TranscriptTailer
   private let gate: GateLog?
   private var avatars: AvatarStore
+  private var library: PictureLibrary
 
   private var entries: [RequestID: Entry] = [:]
   private var agents: [AgentEntry] = []
@@ -62,7 +63,8 @@ public actor Broker: HuddleBroker {
     tailer = TranscriptTailer(claudeConfig: paths.claudeConfig)
     avatars = AvatarStore(paths: paths)
     gate = avatars.config.gateLog.map(GateLog.init)
-    snapshot = Snapshot(look: avatars.look, defaultPicture: avatars.defaultPicture)
+    library = PictureLibrary(folder: paths.library)
+    snapshot = Snapshot(look: avatars.look, defaultPicture: avatars.defaultPicture, library: library.pictures)
   }
 
   // MARK: Life cycle
@@ -72,6 +74,8 @@ public actor Broker: HuddleBroker {
     guard tasks.isEmpty else { return }
     try createPrivateFolder(paths.socket.deletingLastPathComponent())
     try server.start()
+    // Made here, so that the owner finds it in Finder before the first picture is in it.
+    try? library.create()
     tasks = [
       Task { [events = server.events] in
         for await event in events { self.handle(event) }
@@ -149,14 +153,27 @@ public actor Broker: HuddleBroker {
     publish()
   }
 
-  public func setAvatar(_ image: URL?, crop: AvatarCrop, forFolder folder: String?) async throws {
-    try avatars.set(image, crop: crop, forFolder: folder)
+  public func setAvatar(_ picture: Picture?, for owner: PictureOwner) async throws {
+    let desktopID = if case .session(let session) = owner { desktop[session]?.localID } else { String?.none }
+    try avatars.set(picture, for: owner, desktopID: desktopID)
     publish()
   }
 
   public func setLook(_ look: AppLook) async throws {
     try avatars.set(look)
     publish()
+  }
+
+  public func addToLibrary(_ image: URL) async throws -> URL {
+    let copy = try library.add(image)
+    publish()
+    return copy
+  }
+
+  public func removeFromLibrary(_ picture: URL) async throws {
+    // Also when it fails, because then the owner may have moved the file in Finder.
+    defer { publish() }
+    try library.remove(picture)
   }
 
   // MARK: Requests
@@ -261,6 +278,7 @@ public actor Broker: HuddleBroker {
       nextPoll = now.addingTimeInterval(justAnswered ? settling : busy ? options.busyPoll : options.idlePoll)
     }
     readUsage()
+    library.refresh()
     await readTranscripts()
     for (id, entry) in entries {
       if let closedAt = entry.closedAt {
@@ -285,6 +303,7 @@ public actor Broker: HuddleBroker {
     guard number > lastPollApplied else { return listed != nil }
     lastPollApplied = number
     desktop = files
+    try? avatars.adopt(files.mapValues(\.localID))
     guard let listed else { return false }
     agents = listed
     answeredAt = answeredAt.filter { startedAt.timeIntervalSince($0.value) < settling }
@@ -351,13 +370,12 @@ public actor Broker: HuddleBroker {
   private func publish() {
     let requests = entries.values.filter(\.placed).map(\.request).sorted { $0.receivedAt < $1.receivedAt }
     let cwds = Dictionary(entries.values.map { ($0.hook.session, $0.hook.cwd) }, uniquingKeysWith: { first, _ in first })
-    var sessions = mergeSessions(
+    let sessions = mergeSessions(
       agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, desktop: desktop, transcripts: transcripts, requests: requests, requestCwds: cwds,
-      avatar: avatars.avatar)
-    for index in sessions.indices { sessions[index].hasOwnPicture = avatars.hasOwnPicture(sessions[index].projectRoot) }
+      picture: avatars.shown)
     var next = Snapshot(
       revision: snapshot.revision, sessions: sessions, requests: requests, look: avatars.look,
-      defaultPicture: avatars.defaultPicture, usage: usage?.current(at: Date()))
+      defaultPicture: avatars.defaultPicture, library: library.pictures, usage: usage?.current(at: Date()))
     if next == snapshot { return }
     next.revision += 1
     snapshot = next

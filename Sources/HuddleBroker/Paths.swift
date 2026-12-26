@@ -2,7 +2,7 @@ import Foundation
 
 /// Every path the broker touches. Tests move them with environment variables.
 public struct Paths: Sendable {
-  /// Ours: the socket, `config.json` and imported pictures.
+  /// Ours: the socket, `config.json`, imported pictures and the library.
   public var support: URL
   public var socket: URL
   /// Claude Code's own folder. Read only.
@@ -13,6 +13,8 @@ public struct Paths: Sendable {
   public var claude: URL?
 
   public var avatars: URL { support.appending(path: "avatars") }
+  /// Pictures to choose from. The owner may put files here in Finder.
+  public var library: URL { support.appending(path: "library") }
   public var config: URL { support.appending(path: "config.json") }
   /// Written by the usage mod.
   public var usage: URL { support.appending(path: "usage.json") }
