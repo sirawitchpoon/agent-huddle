@@ -23,23 +23,27 @@ import Testing
     return ControlRoom(host: "harbor", readAt: now, trouble: trouble, center: .init(id: ".", name: "work"), teams: [team])
   }
 
+  private func headline(_ room: ControlRoom, days: Double = 0) -> String {
+    RoomNews(room).headline(RoomTime(room, now: now.addingTimeInterval(days * 86400)))
+  }
+
   @Test func everySessionThatWaitsIsThereTheOldestFirst() {
-    let news = RoomNews(room([(session("a", .waiting("x")), 2), (session("b", .working), 1), (session("c", .waiting("x")), 9)]))
-    #expect(news.waiting.map(\.session.title) == ["c", "a"] && news.headline == "2 เรื่องรอคุณ")
+    let room = room([(session("a", .waiting("x")), 2), (session("b", .working), 1), (session("c", .waiting("x")), 9)])
+    #expect(RoomNews(room).waiting.map(\.session.title) == ["c", "a"] && headline(room) == "2 เรื่องรอคุณ")
   }
 
   /// A question in plain text looks like rest, so rest that began a moment ago is no reason to say that nothing waits.
   @Test func nothingWaitsOnlyWhenNobodyJustEndedATurn() {
-    #expect(RoomNews(room([(session("a", .working), 1)])).headline == "ไม่มีอะไรรอคุณ")
-    let ended = RoomNews(room([(session("a", .idle), 5), (session("b", .idle), 61), (session("c", .idle), nil)]))
-    #expect(ended.ended.map(\.session.title) == ["a"] && ended.headline == "ไม่มีคำขอค้างอยู่")
-    #expect(RoomNews(room([(session("b", .idle), 61)])).headline == "ไม่มีอะไรรอคุณ")
+    #expect(headline(room([(session("a", .working), 1)])) == "ไม่มีอะไรรอคุณ")
+    let ended = room([(session("a", .idle), 5), (session("b", .idle), 61), (session("c", .idle), nil)])
+    #expect(RoomNews(ended).ended.map(\.session.title) == ["a"] && headline(ended) == "ไม่มีคำขอค้างอยู่")
+    #expect(headline(room([(session("b", .idle), 61)])) == "ไม่มีอะไรรอคุณ")
   }
 
   /// A background session is done or failed where any other one is idle.
   @Test(arguments: [SessionState.done, .failed]) func aBackgroundSessionCanEndWithAQuestionToo(state: SessionState) {
-    let news = RoomNews(room([(session("a", state), 1)]))
-    #expect(news.ended.count == 1 && news.headline == "ไม่มีคำขอค้างอยู่")
+    let room = room([(session("a", state), 1)])
+    #expect(RoomNews(room).ended.count == 1 && headline(room) == "ไม่มีคำขอค้างอยู่")
   }
 
   /// Two teams can have somebody of the same name, and each row tells about its own.
@@ -69,7 +73,9 @@ import Testing
     let members = [ControlRoom.Member(id: "m", state: .working), .init(id: "n"), .init(id: "o", state: .done(at: now))]
     let team = ControlRoom.Team(
       id: "map", name: "Map", head: head, sessions: [head, session("b", .working), session("c", .waiting("x")), session("d", .working)],
-      members: members, helpers: [.working, .quiet(since: now), .working])
+      members: members, helpers: [MemberState.working, .quiet(since: now), .working].enumerated().map {
+        .init(id: "\($0)", type: "general-purpose", state: $1, session: SessionID(raw: "a"), movedAt: now)
+      })
     // What waits comes first, because the end of the line is what gets lost.
     #expect(team.uncounted(drawn: [0]) == ["ห้องอื่น รอคุณ 1 ทำงาน 2", "เสร็จ 1", "ว่าง 1", "ผู้ช่วย ทำงาน 2 เงียบ 1"])
     #expect(team.uncounted(drawn: [0, 1, 2]).count == 2 && team.weight == .trouble)
@@ -80,10 +86,11 @@ import Testing
   func anAgeIsAlwaysWords(seconds: Double, words: String) { #expect(span(from: now, to: now.addingTimeInterval(seconds)) == words) }
 
   @Test(arguments: [ControlRoom.Trouble.unreachable, .unreadable]) func whatIsPastIsSaidAsPast(trouble: ControlRoom.Trouble) {
-    let then = clock(now)
-    #expect(RoomNews(room([(session("a", .waiting("x")), 2)], trouble: trouble)).headline == "ตอน \(then) มี 1 เรื่องรออยู่")
-    #expect(RoomNews(room([], trouble: trouble)).headline == "ตอน \(then) ไม่มีเรื่องรออยู่")
-    #expect(RoomNews(room([(session("a", .idle), 1)], trouble: trouble)).headline == "ตอน \(then) ไม่มีคำขอค้างอยู่")
+    let waits = room([(session("a", .waiting("x")), 2)], trouble: trouble)
+    let then = RoomTime(waits, now: now).at(now)
+    #expect(headline(waits) == "เมื่อ \(then) มี 1 เรื่องรออยู่" && headline(waits, days: 1) == "เมื่อวาน \(then) มี 1 เรื่องรออยู่")
+    #expect(headline(room([], trouble: trouble)) == "เมื่อ \(then) ไม่มีเรื่องรออยู่")
+    #expect(headline(room([(session("a", .idle), 1)], trouble: trouble)) == "เมื่อ \(then) ไม่มีคำขอค้างอยู่")
   }
 
   @Test func namesGiveTheSameSignEveryTime() {
@@ -204,13 +211,7 @@ extension ClickTests {
     window.orderFrontRegardless()
     defer { window.orderOut(nil) }
     try await Task.sleep(for: .seconds(0.6))
-    func words(_ element: AnyObject) -> [String] {
-      // Plain text is a value and not a label. It has to be asked for by name, because AppKit has two methods of that name.
-      let value = (element as? NSObject)?.value(forKey: "accessibilityValue") as? String
-      let own = [element.accessibilityLabel?(), element.accessibilityTitle?(), value].compactMap { $0 ?? nil }.filter { !$0.isEmpty }
-      return own + ((element.accessibilityChildren?() ?? nil) ?? []).flatMap { words($0 as AnyObject) }
-    }
-    return words(host)
+    return window.words()
   }
 }
 

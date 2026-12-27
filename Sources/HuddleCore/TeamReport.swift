@@ -18,26 +18,39 @@ public struct TeamReport: Sendable, Equatable {
     /// The name of a member, or of a helper that has none of its own.
     public let type: String
     public let task: String?
-    public let startedAt: Date?
+    public var startedAt: Date?
     public let movedAt: Date
     /// The same time as that computer wrote it, so that two looks can tell whether anything moved between them.
     public let stamp: String
     public let inWorkflow: Bool
+    /// The folder that Claude keeps it in.
+    public let project: String
+    /// Somebody else that the session had asked passed it on.
+    public let isPassedOn: Bool
+    public let phase: String?
+    /// The name of the folder its session was opened in, unless that is the one of the team or of the centre.
+    public var folder: String?
     /// Nil while no mark says that it has ended.
     public var end: End?
+    /// From its transcript, which a look reads only for some of them.
+    public var action: String?
+    public var result: WorkResult?
   }
 
   public struct Folder: Sendable, Equatable {
     /// Below the root, or `.` for the root itself.
     public let path: String
     public var members: [Member] = []
+    /// Of the last day, the newest first. What somebody does now is told from these alone.
     public var records: [Record] = []
+    /// Of the rest of the last week, to look back at.
+    public var older: [Record] = []
   }
 
   public let root: String
   /// The work of sessions that are in no team.
-  public let center: Folder
-  public let folders: [Folder]
+  public var center: Folder
+  public var folders: [Folder]
   /// When something was last said in each session that is listed there. One without a transcript is missing: nothing was
   /// ever said in it.
   public let movedAt: [SessionID: Date]
@@ -46,23 +59,26 @@ public struct TeamReport: Sendable, Equatable {
   /// Claude no longer writes the records the way we know them. The old ones around may still make sense, so the newest
   /// ones decide.
   public let isForeign: Bool
+  /// False when some of the last week was left out or did not arrive. Nobody can be said to have done nothing then.
+  public let isWholeWeek: Bool
   /// What to add to a time of that computer to get one of ours.
   public let clockOffset: TimeInterval
 
   /// That computer may be broken or worse.
-  private static let most = (folders: 60, members: 60, records: 4000, text: 300, path: 1000, age: 86400.0)
+  private static let most = (folders: 60, members: 60, records: 4000, text: 300, path: 1000, age: 7 * 86400.0)
+  private static let day: TimeInterval = 86400
 
   /// The same record can lie in several folders, and only one of them is right.
   private struct Copy {
-    /// The folder that Claude keeps it in.
-    let project: String
     /// Where its session ran.
     let cwd: String
     let record: Record
   }
 
   /// Reads the lines that `teamScript` prints. Nil when the end is missing, because then some teams may be missing too.
-  public static func parse(_ data: Data, receivedAt: Date) -> TeamReport? {
+  ///
+  /// `week` holds the lines of `weekScript`, which can be from an earlier look, and is nil while there are none.
+  public static func parse(_ data: Data, week: Data? = Data(), receivedAt: Date) -> TeamReport? {
     var root: String?
     var offset: TimeInterval?
     var folders: [Folder] = []
@@ -70,9 +86,11 @@ public struct TeamReport: Sendable, Equatable {
     var header: [String]?
     var movedAt: [SessionID: Date] = [:]
     var ends: [String: Record.End] = [:]
+    var oldEnds: [String: Record.End] = [:]
     var copies: [String: [Copy]] = [:]
     var unreadable: [String: Date] = [:]
     var isWhole = false
+    var isWholeWeek = week != nil
 
     func closeHeader() {
       if let lines = header, let member = member(from: lines), isFolderOpen, let last = folders.indices.last,
@@ -89,7 +107,9 @@ public struct TeamReport: Sendable, Equatable {
       // The time of the file has lost its fractions here.
       return min(row ?? written, written.addingTimeInterval(1)).addingTimeInterval(offset)
     }
-    for line in data.split(separator: UInt8(ascii: "\n")) {
+    func isNew(_ moved: Date) -> Bool { receivedAt.timeIntervalSince(moved) < day }
+    // The first ones say what time it is there.
+    for line in data.split(separator: UInt8(ascii: "\n")) + (week ?? Data()).split(separator: UInt8(ascii: "\n")) {
       if line.first == UInt8(ascii: "|") {
         header?.append(String(decoding: line.dropFirst(), as: UTF8.self))
         continue
@@ -118,25 +138,36 @@ public struct TeamReport: Sendable, Equatable {
       case "member": header = []
       case "finished": if let text = fields(2) { ends[text[1]] = .finished }
       case "failed": if let text = fields(2), ends[text[1]] == nil { ends[text[1]] = .failed }
+      // From a journal that nobody wrote into for a day. Work that has moved since then went on after it.
+      case "finished-before": if let text = fields(2) { oldEnds[text[1]] = .finished }
+      case "failed-before": if let text = fields(2), oldEnds[text[1]] == nil { oldEnds[text[1]] = .failed }
       case "record":
-        guard let text = fields(10), copies.count < most.records, let moved = time(file: text[1], row: text[2]),
+        // The day and the week share this limit, and each of them can stay below its own.
+        if copies.count == most.records {
+          isWholeWeek = false
+          break
+        }
+        guard let text = fields(10), let moved = time(file: text[1], row: text[2]),
           receivedAt.timeIntervalSince(moved) < most.age
         else { break }
         let (id, meta) = (text[6], parseObject(Data(text[9].utf8)))
         let isStopped = meta?["stoppedByUser"] as? Bool == true
         guard let meta, let type = meta.string("agentType"), type.count <= most.text else {
           // Work that the owner stopped before it had a name. There are always some of these.
-          if !isStopped { unreadable[id] = moved }
+          if !isStopped, isNew(moved) { unreadable[id] = moved }
           break
         }
         copies[id, default: []].append(Copy(
-          project: text[4], cwd: text[8],
+          cwd: text[8],
           record: Record(
             id: id, session: SessionID(raw: text[5]), type: type,
             task: meta.string("description").map { String($0.showingHiddenInProse.prefix(most.text)) },
             startedAt: parseTime(text[3]).map { $0.addingTimeInterval(offset ?? 0) }, movedAt: moved,
-            stamp: text[2] == "-" ? text[1] : text[2], inWorkflow: text[7] == "workflow",
+            stamp: text[2] == "-" ? text[1] : text[2], inWorkflow: text[7] == "workflow", project: text[4],
+            isPassedOn: meta["spawnDepth"] as? Int ?? 1 > 1,
+            phase: meta.string("workflowPhase").map { String($0.showingHiddenInProse.prefix(most.text)) },
             end: meta["finished"] as? Bool == true ? .finished : isStopped ? .stopped : nil)))
+      case "cut": isWholeWeek = false
       case "end": isWhole = true
       default: break
       }
@@ -145,23 +176,43 @@ public struct TeamReport: Sendable, Equatable {
 
     var center = Folder(path: ".")
     let owner = Owner(root: root, folders: folders.map(\.path))
+    var known: [String: Date] = [:]
     for (id, all) in copies {
-      // A project that was moved has its history twice, and the copy that stayed behind goes no further.
-      let best = all.max { ($0.record.end == nil ? 0 : 1, $0.record.movedAt) < ($1.record.end == nil ? 0 : 1, $1.record.movedAt) }!
-      guard let place = owner.of(project: best.project, cwd: best.cwd) else { continue }
+      // One that lay still for a day has no say in what goes on today.
+      let new = all.filter { isNew($0.record.movedAt) }
+      known[id] = new.map(\.record.movedAt).max()
+      // After /clear a copy can begin in the middle, and until its next row it does not even say where it ran.
+      func place(_ copy: Copy) -> (team: Int?, opened: String?)? {
+        let cwd = copy.cwd != "-" ? copy.cwd : all.first { $0.cwd != "-" && $0.record.project == copy.record.project }?.cwd
+        return owner.of(project: copy.record.project, cwd: cwd ?? "-")
+      }
+      // A project that was moved has its history twice, and the copy that stayed behind goes no further. An earlier look
+      // can have brought one as well, from before the work went on. When both are the same, the one that a team of today
+      // has is right.
+      func rank(_ copy: Copy) -> (Date, Int, Int) {
+        (copy.record.movedAt, copy.record.end == nil ? 0 : 1, place(copy)?.team == nil ? 0 : 1)
+      }
+      let best = (new.isEmpty ? all : new).max { rank($0) < rank($1) }!
       var record = best.record
-      record.end = ends[id] ?? record.end
-      if let folder = place { folders[folder].records.append(record) } else { center.records.append(record) }
+      guard let place = place(best) else { continue }
+      record.startedAt = all.compactMap(\.record.startedAt).min()
+      record.end = ends[id] ?? (new.isEmpty ? oldEnds[id] : nil) ?? record.end
+      record.folder = place.opened.map { String($0.showingHiddenInProse.prefix(most.text)) }
+      let list = new.isEmpty ? \Folder.older : \.records
+      if let team = place.team { folders[team][keyPath: list].append(record) } else { center[keyPath: list].append(record) }
     }
-    func sorted(_ records: [Record]) -> [Record] { records.sorted { ($0.movedAt, $0.id) > ($1.movedAt, $1.id) } }
-    for folder in folders.indices { folders[folder].records = sorted(folders[folder].records) }
-    center.records = sorted(center.records)
+    func sort(_ folder: inout Folder) {
+      folder.records.sort { ($0.movedAt, $0.id) > ($1.movedAt, $1.id) }
+      folder.older.sort { ($0.movedAt, $0.id) > ($1.movedAt, $1.id) }
+    }
+    for folder in folders.indices { sort(&folders[folder]) }
+    sort(&center)
 
-    let odd = unreadable.filter { copies[$0.key] == nil }
-    let known = copies.values.compactMap { $0.map(\.record.movedAt).max() }.max() ?? .distantPast
+    let odd = unreadable.filter { known[$0.key] == nil }
+    let newest = known.values.max() ?? .distantPast
     return TeamReport(
       root: root, center: center, folders: folders, movedAt: movedAt, unreadable: odd.count,
-      isForeign: odd.values.count { $0 > known } >= 3, clockOffset: offset)
+      isForeign: odd.values.count { $0 > newest } >= 3, isWholeWeek: isWholeWeek, clockOffset: offset)
   }
 
   private static let century = 946_684_800..<4_102_444_800
@@ -199,18 +250,23 @@ public struct TeamReport: Sendable, Equatable {
       return String(path[..<end])
     }
 
-    /// The place of a team, `.some(nil)` for the centre, or nil for what lies outside of the root.
-    func of(project: String, cwd: String) -> Int?? {
+    /// The place of a team, or nil for the centre, and the name of the folder that the session was opened in when it is
+    /// another one below. Nil for what lies outside of the root.
+    func of(project: String, cwd: String) -> (team: Int?, opened: String?)? {
       func isInside(_ place: String) -> Bool { place == root || place.hasPrefix(root + "/") }
+      func around(_ opened: String) -> (team: Int?, opened: String?) {
+        let (team, place) = (deepest(paths, around: opened), projectRoot(of: opened))
+        return (team, place == team.map { paths[$0] } ?? root ? nil : (place as NSString).lastPathComponent)
+      }
       // Not moved, so the folder the session was opened in says it best. It can have gone into another one below since.
       // Two teams whose names differ only in signs that Claude turns into dashes have one folder for both.
-      if let opened = Self.folder(of: project, around: cwd), isInside(opened) { return .some(deepest(paths, around: opened)) }
+      if let opened = Self.folder(of: project, around: cwd), isInside(opened) { return around(opened) }
       let place = projectRoot(of: cwd)
-      let around = deepest(paths, around: place)
+      let found = around(place)
       // Moved, and the folder has the new name while the rows still have the old one.
       let named = keys.indices.filter { project == keys[$0] || project.hasPrefix(keys[$0] + "--claude-worktrees-") }
-      if let first = named.first { return .some(named.contains { $0 == around } ? around : first) }
-      return isInside(place) ? .some(around) : project == rootKey ? .some(nil) : nil
+      if let first = named.first { return (named.contains { $0 == found.team } ? found.team : first, nil) }
+      return isInside(place) ? found : project == rootKey ? (nil, nil) : nil
     }
   }
 

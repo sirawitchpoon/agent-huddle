@@ -165,53 +165,143 @@ actor DemoBroker: HuddleBroker {
   }()
 
   /// Made-up teams on a made-up computer.
-  static func room(teams: Int = 2, calm: Bool = false, trouble: ControlRoom.Trouble? = nil) -> ControlRoom {
-    let now = Date()
-    let readAt = trouble == nil ? now.addingTimeInterval(-4) : now.addingTimeInterval(-14 * 60)
+  static func room(teams: Int = 2, calm: Bool = false, trouble: ControlRoom.Trouble? = nil, readAt: Date? = nil) -> ControlRoom {
+    let readAt = readAt ?? Date(timeIntervalSinceNow: trouble == nil ? -4 : -14 * 60)
     func ago(_ minutes: Double) -> Date { readAt.addingTimeInterval(-minutes * 60) }
-    func session(_ folder: String, _ title: String, _ state: SessionState, command: String? = nil) -> Session {
+    func session(
+      _ folder: String, _ title: String, _ state: SessionState, now: String? = nil, done: Int = 0, of steps: Int = 0, command: String? = nil
+    ) -> Session {
       Session(
         id: SessionID(raw: "room-\(folder)"), kind: .desktop(localID: "local_\(folder)"), title: title, cwd: "/demo/\(folder)",
-        projectRoot: "/demo/\(folder)", state: state, lastCommand: command, avatar: .initials("?"),
+        projectRoot: "/demo/\(folder)", state: state, nowDoing: calm ? nil : now, lastCommand: command,
+        steps: StepList(steps: (0..<steps).map { Step(text: "\($0)", status: $0 < done ? .completed : .pending) }), avatar: .initials("?"),
         open: .deepLink(URL(string: "claude://claude.ai/epitaxy/local_\(folder)")!), host: "harbor-mini")
     }
-    func member(_ id: String, _ role: String, _ state: MemberState = .idle, _ task: String? = nil) -> ControlRoom.Member {
-      ControlRoom.Member(id: id, role: role, state: calm ? .idle : state, task: calm ? nil : task)
+    func member(
+      _ id: String, _ role: String, _ state: MemberState = .idle, _ task: String? = nil, work: [ControlRoom.Work] = []
+    ) -> ControlRoom.Member {
+      ControlRoom.Member(id: id, role: role, state: calm ? .idle : state, task: calm ? nil : task, work: calm ? [] : work)
+    }
+    /// `from` and `to` are the minutes since it began and since it last moved.
+    func work(
+      _ type: String, _ task: String, _ state: MemberState? = nil, from: Double, to: Double, by session: String = "compass",
+      folder: String? = nil, isPassedOn: Bool = false, phase: String? = nil, action: String? = nil, result: WorkResult? = nil
+    ) -> ControlRoom.Work {
+      ControlRoom.Work(
+        id: "\(type)-\(from)", type: type, task: task, state: state ?? .done(at: ago(to)), session: SessionID(raw: "room-\(session)"),
+        folder: folder, isPassedOn: isPassedOn, phase: phase, startedAt: ago(from), movedAt: ago(to), action: action, result: result)
     }
     func team(_ id: String, _ name: String, _ head: String, _ session: Session?, moved: Double, _ members: [ControlRoom.Member],
-      helpers: [MemberState] = [], more: [Session] = [])
+      helpers: [ControlRoom.Work] = [], lost: [ControlRoom.BrokenWork] = [], more: [Session] = [])
       -> ControlRoom.Team
     {
       ControlRoom.Team(
         id: id, name: name, headName: head, head: session, sessions: [session].compactMap(\.self) + (calm ? [] : more),
         movedAt: session.map { [$0.id: ago(moved)] } ?? [:], waits: session.map { [$0.id: ControlRoom.Wait(since: ago(moved))] } ?? [:],
         members: members, helpers: calm ? [] : helpers,
-        broken: members.compactMap { member in member.endedAt.flatMap { member.look == .broken ? .init(id: member.id, member: member, at: $0) : nil } })
+        broken: members.compactMap { member in member.endedAt.flatMap { member.look == .broken ? .init(id: member.id, member: member, at: $0) : nil } } + lost)
     }
     var all = [
       team("compass", "ทีมเข็มทิศ", "Mira",
-        session("compass", "ส่งโค้ดหน้าเลือกท่าเรือขึ้น GitHub", calm ? .idle : .waiting("permission prompt"), command: "git push -u origin feature/harbor-picker"),
+        session(
+          "compass", "ส่งโค้ดหน้าเลือกท่าเรือขึ้น GitHub", calm ? .idle : .waiting("permission prompt"), now: "ส่งโค้ดขึ้น GitHub", done: 4, of: 6,
+          command: "git push -u origin feature/harbor-picker"),
         moved: calm ? 300 : 3, [
-          member("tovan", "เขียนโค้ด", .working, "แก้กราฟน้ำขึ้นน้ำลงบนมือถือ"), member("suri", "ออกแบบหน้าจอ", .done(at: ago(8)), "ภาพตัวอย่าง 3 แบบ"),
-          member("bram", "ตรวจโค้ด", .quiet(since: ago(14)), "ตรวจงานหน้าเลือกท่าเรือ"), member("noor", "ตรวจความปลอดภัย"),
-          member("elio", "เชื่อมต่อระบบ", .broken(at: ago(30)), "ดึงตารางน้ำจากสถานีวัด"), member("kesi", "ลองใช้แอปจริง"),
-          member("ode", "ที่ปรึกษา"), member("halden", "ครูฝึกทีม"),
+          member(
+            "tovan", "เขียนโค้ดหน้าเว็บและมือถือของแผนที่น้ำขึ้นน้ำลง รับงานที่มีแบบชัดแล้ว ลงมือทำทีละขั้น เขียน test ทุกครั้ง และรายงานว่าแก้ไฟล์ไหน ไม่ตัดสินเรื่องหน้าตาเอง ให้ถามคนออกแบบก่อน",
+            .working, "แก้กราฟน้ำขึ้นน้ำลงบนมือถือ", work: [
+              work("tovan", "แก้กราฟน้ำขึ้นน้ำลงบนมือถือ", .working, from: 21, to: 1.4, action: "Edit chart.tsx"),
+              work(
+                "tovan", "เพิ่มหน้าเลือกท่าเรือ", from: 71, to: 34,
+                result: .text("เพิ่มหน้าเลือกท่าเรือแล้ว มี **24 ท่า** ค้นด้วยชื่อหรือแตะบนแผนที่ก็ได้ test ผ่านครบ 18 ข้อ")),
+              work("tovan", "ย้ายสีทั้งหมดไปไว้ที่เดียว", from: 1500, to: 1460),
+              work("tovan", "ลองวาดคลื่นด้วย WebGL", .broken(at: ago(2900)), from: 2960, to: 2900),
+            ]),
+          member("suri", "ออกแบบหน้าจอ", .done(at: ago(8)), "ภาพตัวอย่าง 3 แบบ", work: [
+            work("suri", "ภาพตัวอย่าง 3 แบบ", from: 47, to: 8, result: .text(sketches))
+          ]),
+          member("bram", "ตรวจโค้ด", .quiet(since: ago(14)), "ตรวจงานหน้าเลือกท่าเรือ", work: [
+            work(
+              "bram", "ตรวจงานหน้าเลือกท่าเรือ", .quiet(since: ago(14)), from: 26, to: 14, isPassedOn: true, phase: "ตรวจรอบแรก",
+              action: "รัน test ทั้งหมด")
+          ]),
+          member("noor", "ตรวจความปลอดภัย", work: [
+            work("noor", "ตรวจการล็อกอินของหน้าใหม่", from: 2930, to: 2885, by: "old", folder: "tide-map", phase: "สรุป", result: .fields([
+              .init(name: "summary", value: .text("ไม่เจอช่องโหว่ในหน้าล็อกอิน แต่ควรจำกัดจำนวนครั้งที่ลองรหัสผ่านผิด")),
+              .init(name: "is_safe", value: .flag(true)), .init(name: "open_questions", value: .count(3)), .init(name: "score", value: .number(8.5)),
+            ]))
+          ]),
+          member("elio", "เชื่อมต่อระบบ", .broken(at: ago(30)), "ดึงตารางน้ำจากสถานีวัด", work: [
+            work("elio", "ดึงตารางน้ำจากสถานีวัด", .broken(at: ago(30)), from: 52, to: 30, by: "old")
+          ]),
+          member("kesi", "ลองใช้แอปจริง"), member("ode", "ที่ปรึกษา"), member("halden", "ครูฝึกทีม"),
         ]),
-      team("signal", "ทีมสัญญาณ", "Ansel", session("signal", "รวมคำตอบสัมภาษณ์", calm ? .idle : .working), moved: calm ? 200 : 1, [
+      team("signal", "ทีมสัญญาณ", "Ansel", session("signal", "รวมคำตอบสัมภาษณ์", calm ? .idle : .working, now: "จัดกลุ่มคำตอบ", done: 2, of: 5), moved: calm ? 200 : 1, [
         member("veda", "ฟังผู้ใช้", .working, "สรุปสัมภาษณ์ชาวประมง 5 คน"), member("rook", "ตรวจข้อเท็จจริง"), member("pia", "ทำสไลด์"),
         member("corin", "หาข้อมูลตลาด", .done(at: ago(11)), "เทียบแอปคล้ายกัน 7 ตัว"), member("wren", "ค้านข้อเสนอ"), member("lio", "ตามงานค้าง"),
-      ], helpers: [.working, .quiet(since: ago(12))], more: [session("signal/slides", "จัดหน้าสไลด์", .working)]),
+      ], helpers: [
+        .init(id: "h1", type: "general-purpose", task: "นับจำนวนเรือในภาพ 40 ใบ", state: .working, session: SessionID(raw: "room-signal"),
+          startedAt: ago(6), movedAt: ago(0.5), action: "Read pier-17.png"),
+        .init(id: "h2", type: "workflow-subagent", task: "ตรวจคำแปลรอบสอง", state: .quiet(since: ago(12)), session: SessionID(raw: "room-signal"),
+          phase: "ตรวจ", startedAt: ago(31), movedAt: ago(12)),
+      ], more: [session("signal/slides", "จัดหน้าสไลด์", .working)]),
       team("quay", "ทีมท่าเรือ", "Orin", session("quay", "จัดตารางเรือเข้า", .working), moved: 1,
         ["aldo", "bela", "cato", "dara", "esme", "finn", "gita"].map { member($0, "", $0 == "bela" ? .working : .idle) }),
       team("beacon", "ทีมประภาคาร", "Saba", nil, moved: 0, ["hugo", "ines", "joss", "kaya", "lumi"].map { member($0, "") }),
       team("wave", "ทีมคลื่น", "Teo", session("wave", "วัดคลื่น", .working), moved: 1,
         ["moss", "nilo", "opal", "perl", "quin", "rhea", "sol", "tarn", "ula"].map { member($0, "", $0 == "opal" || $0 == "sol" ? .working : .idle) }),
       team("wind", "ทีมลม", "Yara", session("wind", "เลือกทิศใบเรือ", calm ? .idle : .waiting("input needed")), moved: calm ? 500 : 9, ["vito", "wynn", "xara", "yule"].map { member($0, "") }),
+      team("fleet", "ทีมกองเรือ", "Nerys", session("fleet", "นับเรือทั้งอ่าว", .working, now: "แบ่งอ่าวเป็น 18 ช่อง"), moved: 1,
+        ["anik", "beru", "cael", "doro", "elva", "fenn", "goro", "hale", "isko", "jory", "kell", "lund", "mako", "nera", "osk", "pell", "ruen", "sabi"]
+          .map { $0 < "g" ? member($0, "", .working, "นับเรือในช่องของ \($0)") : member($0, "") },
+        lost: [
+          .init(id: "l1", member: .init(id: "workflow-subagent", state: .broken(at: ago(40)), task: "อ่านป้ายชื่อเรือ"), isHelper: true, at: ago(40))
+        ]),
     ]
     all = Array(all.prefix(teams))
     let center = team(".", "งานทั้งหมด", "Haven", session("base", "ดูภาพรวมทุกทีม", .idle), moved: calm ? 400 : 6, [])
     return ControlRoom(host: "harbor-mini", readAt: readAt, trouble: trouble, center: center, teams: all)
   }
+
+  /// As many people as stand around a head, with roles as long as Claude's own descriptions, and more that waits than has room.
+  static func fullRoom() -> ControlRoom {
+    let readAt = Date(timeIntervalSinceNow: -4)
+    let roles = [
+      "เขียนโค้ดหน้าเว็บและมือถือ รับงานที่มีแบบชัดแล้ว", "ตรวจโค้ดก่อนส่งทุกครั้ง ใช้เมื่อมีโค้ดใหม่", "Use this one to look things up in the charts of the harbor", "ที่ปรึกษา",
+    ].map { $0 + String(repeating: " แล้วรายงานว่าทำอะไรไป", count: 11) }
+    let tasks = ["แก้กราฟน้ำขึ้นน้ำลงบนมือถือให้ตรงกับตารางของสถานีวัด", "ตรวจหน้าเลือกท่าเรือ", "Compare the tables of all stations with last year"]
+    let states: [MemberState] = [.working, .idle, .quiet(since: readAt.addingTimeInterval(-900)), .broken(at: readAt), .working, .done(at: readAt)]
+    let members = ["anik", "beru", "cael", "doro", "elva", "fenn", "goro", "hale", "isko", "jory", "kell", "lund", "mako", "nera"].enumerated().map {
+      ControlRoom.Member(id: $1, role: roles[$0 % 4], state: states[$0 % 6], task: states[$0 % 6] == .idle ? nil : tasks[$0 % 3])
+    }
+    let waits = (1...5).map { number in
+      Session(
+        id: SessionID(raw: "full-\(number)"), kind: .desktop(localID: "local_full"), title: "เลือกแบบที่ \(number) ของหน้าท่าเรือ", cwd: "/demo/fleet",
+        projectRoot: "/demo/fleet", state: .waiting("input needed"), avatar: .initials("?"),
+        open: .deepLink(URL(string: "claude://claude.ai/epitaxy/local_full")!), host: "harbor-mini")
+    }
+    let team = ControlRoom.Team(
+      id: "fleet", name: "ทีมกองเรือ", headName: "Nerys", head: waits[0], sessions: waits,
+      waits: Dictionary(uniqueKeysWithValues: waits.map { ($0.id, .init(since: readAt.addingTimeInterval(-300))) }), members: members)
+    return ControlRoom(host: "harbor-mini", readAt: readAt, center: .init(id: ".", name: "งานทั้งหมด", headName: "Haven"), teams: [team])
+  }
+
+  private static let sketches = """
+    ## ภาพตัวอย่าง 3 แบบ
+
+    เลือก **แบบที่ 2** ให้ลองก่อน เพราะเห็นเวลาน้ำขึ้นโดยไม่ต้องเลื่อนจอ
+
+    - แบบที่ 1: กราฟเต็มจอ ปุ่มอยู่ล่าง
+    - แบบที่ 2: กราฟครึ่งจอ รายชื่อท่าเรืออยู่ข้างล่าง
+    - แบบที่ 3: แผนที่ก่อน แตะท่าเรือแล้วค่อยเห็นกราฟ
+
+    ### ไฟล์
+
+    - ภาพอยู่ใน `design/harbor-picker`
+    - ดูทั้งหมดได้ที่ [หน้ารวมภาพ](https://example.com/sketches)
+
+    ถ้าชอบแบบไหน บอกได้เลย จะทำภาพของจอเล็กต่อ
+    """
 
   /// A command too long for the block, to see the read-to-the-end rule.
   static let longCommand = (1...24).map { "echo step-\($0) && \\" }.joined(separator: "\n") + "\nrm -rf build"
@@ -255,6 +345,19 @@ enum Renderer {
       "room-settings", ControlRoom(host: "", readAt: nil, trouble: .settings, center: .init(id: ".", name: ""), teams: []), folder)
     roomShot(
       "room-file", ControlRoom(host: "", readAt: nil, trouble: .file, center: .init(id: ".", name: ""), teams: []), folder)
+    let shown = [("", "tovan"), ("-done", "suri"), ("-quiet", "bram"), ("-fields", "noor"), ("-broken", "elio"), ("-none", "kesi")]
+    for (kind, person) in shown { roomShot("team\(kind)", Demo.room(), folder) { $0.show("compass", .member(person)) } }
+    roomShot("team-head", Demo.room(), folder) { $0.show("compass") }
+    roomShot("team-off", Demo.room(trouble: .unreachable), folder) { $0.show("compass", .member("tovan")) }
+    roomShot("team-off-head", Demo.room(trouble: .unreachable), folder) { $0.show("compass") }
+    roomShot("team-small", Demo.room(), folder, size: ControlRoomView.smallest) { $0.show("compass", .member("tovan")) }
+    roomShot("team-helper", Demo.room(), folder) { $0.show("signal", .helper("h2")) }
+    roomShot("team-crowd", Demo.room(teams: 7), folder) { $0.show("fleet", .member("beru")) }
+    roomShot("team-crowd-small", Demo.room(teams: 7), folder, size: ControlRoomView.smallest) { $0.show("fleet", .helper("l1")) }
+    roomShot("team-full", Demo.fullRoom(), folder) { $0.show("fleet", .member("anik")) }
+    roomShot("team-full-small", Demo.fullRoom(), folder, size: ControlRoomView.smallest) { $0.show("fleet", .member("mako")) }
+    roomShot("team-empty", Demo.room(teams: 4), folder) { $0.show("beacon") }
+    roomShot("team-centre", Demo.room(), folder) { $0.show(".") }
     roomShot("room-first", ControlRoom(host: "harbor-mini", readAt: nil, center: .init(id: ".", name: ""), teams: []), folder)
     roomShot(
       "room-never", ControlRoom(host: "harbor-mini", readAt: nil, trouble: .unreachable, center: .init(id: ".", name: ""), teams: []), folder)
@@ -331,11 +434,14 @@ enum Renderer {
   }
 
   /// The control room is an ordinary window. Here it has no frame, so only its content shows.
-  private static func roomShot(_ name: String, _ room: ControlRoom, _ folder: URL, size: CGSize = ControlRoomView.usual) {
+  private static func roomShot(
+    _ name: String, _ room: ControlRoom, _ folder: URL, size: CGSize = ControlRoomView.usual, _ prepare: (HuddleStore) -> Void = { _ in }
+  ) {
     let store = HuddleStore(broker: DemoBroker(Demo.snapshot))
     var snapshot = Demo.snapshot
     snapshot.controlRoom = room
     store.apply(snapshot)
+    prepare(store)
     let window = FloatingWindow()
     let host = NSHostingView(rootView: ControlRoomView(store: store))
     host.sizingOptions = []
@@ -344,10 +450,21 @@ enum Renderer {
     window.level = .behindEverything
     window.ignoresMouseEvents = true
     let screen = NSScreen.screens.last!.frame
-    window.setFrame(CGRect(x: screen.minX, y: screen.maxY - size.height, width: size.width, height: size.height), display: true)
-    window.orderFrontRegardless()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
-    if let image = capture([window], window.frame, screenTop: NSScreen.screens[0].frame.maxY) {
+    guard let picture = CGContext(
+      data: nil, width: Int(size.width) * 2, height: Int(size.height) * 2, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return }
+    // Only what lies on the display can be seen, and that may be narrower than the window.
+    for left in stride(from: 0, to: size.width, by: screen.width) {
+      window.setFrame(CGRect(x: screen.minX - left, y: screen.maxY - size.height, width: size.width, height: size.height), display: true)
+      window.orderFrontRegardless()
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+      let part = CGRect(x: screen.minX, y: window.frame.minY, width: min(screen.width, size.width - left), height: size.height)
+      if let image = capture([window], part, screenTop: NSScreen.screens[0].frame.maxY) {
+        picture.draw(image, in: CGRect(x: left * 2, y: 0, width: part.width * 2, height: part.height * 2))
+      }
+    }
+    if let image = picture.makeImage() {
       try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
         .write(to: folder.appending(path: "\(name).png"))
     }

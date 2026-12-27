@@ -46,6 +46,30 @@ public struct ControlRoomSettings: Codable, Sendable, Equatable {
   }
 }
 
+/// What a piece of work came to, as far as it was said.
+public enum WorkResult: Sendable, Equatable {
+  /// In the words of whoever did it. Usually Markdown.
+  case text(String)
+  /// A workflow can ask for an answer in a shape of its own. These are its parts, those with the most to read first.
+  case fields([Field])
+
+  public struct Field: Sendable, Equatable {
+    public enum Value: Sendable, Equatable {
+      case text(String)
+      case flag(Bool)
+      case number(Double)
+      /// How many entries a list has.
+      case count(Int)
+    }
+    public let name: String
+    public let value: Value
+    public init(name: String, value: Value) {
+      self.name = name
+      self.value = value
+    }
+  }
+}
+
 /// What somebody in a team is doing.
 public enum MemberState: Sendable, Equatable {
   case working
@@ -71,6 +95,49 @@ public struct ControlRoom: Sendable, Equatable {
     }
   }
 
+  /// One piece of work, over or not.
+  public struct Work: Sendable, Equatable, Identifiable {
+    public let id: String
+    /// What Claude calls whoever has it.
+    public let type: String
+    public let task: String?
+    /// `.done` however long ago that was, and `.unknown` when it is more than a day old and nothing says that it ended.
+    /// Never `.idle`.
+    public let state: MemberState
+    /// Who asked for it.
+    public let session: SessionID
+    /// The name of the folder that session was opened in, when that is not the team's own, where its head is.
+    public let folder: String?
+    /// Somebody else that the session had asked passed it on. Nothing says who that was.
+    public let isPassedOn: Bool
+    /// The part of a workflow that it belongs to.
+    public let phase: String?
+    public let startedAt: Date?
+    public let movedAt: Date
+    /// The last thing it did, such as "Edit Models.swift". Only while it is not over, and it can come a look later.
+    public let action: String?
+    /// Nil also while it is not known yet.
+    public let result: WorkResult?
+    public init(
+      id: String, type: String, task: String? = nil, state: MemberState, session: SessionID, folder: String? = nil,
+      isPassedOn: Bool = false, phase: String? = nil, startedAt: Date? = nil, movedAt: Date, action: String? = nil,
+      result: WorkResult? = nil
+    ) {
+      self.id = id
+      self.type = type
+      self.task = task
+      self.state = state
+      self.session = session
+      self.folder = folder
+      self.isPassedOn = isPassedOn
+      self.phase = phase
+      self.startedAt = startedAt
+      self.movedAt = movedAt
+      self.action = action
+      self.result = result
+    }
+  }
+
   public struct Member: Sendable, Equatable, Identifiable {
     /// What Claude calls it.
     public let id: String
@@ -80,8 +147,13 @@ public struct ControlRoom: Sendable, Equatable {
     /// The work that the state is about.
     public let task: String?
     public let picture: Portrait?
+    /// Of the last week. What goes on comes first, and then the newest.
+    public let work: [Work]
+    /// The last week has more than `work` tells, or may have.
+    public let leavesOut: Bool
     public init(
-      id: String, role: String? = nil, color: String? = nil, state: MemberState = .idle, task: String? = nil, picture: Portrait? = nil
+      id: String, role: String? = nil, color: String? = nil, state: MemberState = .idle, task: String? = nil, picture: Portrait? = nil,
+      work: [Work] = [], leavesOut: Bool = false
     ) {
       self.id = id
       self.role = role
@@ -89,13 +161,15 @@ public struct ControlRoom: Sendable, Equatable {
       self.state = state
       self.task = task
       self.picture = picture
+      self.work = work
+      self.leavesOut = leavesOut
     }
   }
 
   /// One piece of work that broke off, with whoever had it. Somebody can lose two at once.
   public struct BrokenWork: Sendable, Equatable, Identifiable {
     public let id: String
-    /// As it was then. For a helper it holds only what Claude calls it.
+    /// As it was then, with only this work. A helper has no role, colour or picture.
     public let member: Member
     public let isHelper: Bool
     public let at: Date
@@ -137,13 +211,13 @@ public struct ControlRoom: Sendable, Equatable {
     public let waits: [SessionID: Wait]
     public let members: [Member]
     /// What the helpers that are no members do, one entry for each that is not done. Broken ones are only in `broken`.
-    public let helpers: [MemberState]
+    public let helpers: [Work]
     /// The newest first. Whoever has finished something since is not in it.
     public let broken: [BrokenWork]
     public init(
       id: String, name: String, headName: String? = nil, headPicture: Portrait? = nil, head: Session? = nil,
       sessions: [Session] = [], movedAt: [SessionID: Date] = [:], waits: [SessionID: Wait] = [:], members: [Member] = [],
-      helpers: [MemberState] = [], broken: [BrokenWork] = []
+      helpers: [Work] = [], broken: [BrokenWork] = []
     ) {
       self.id = id
       self.name = name
@@ -191,6 +265,8 @@ public struct ControlRoom: Sendable, Equatable {
 /// How long one may write nothing before it counts as quiet, and how long what has ended is news.
 private let quietAfter: TimeInterval = 600
 private let newsFor: TimeInterval = 3600
+/// How much of the work that is over is told about each member, and the last that was finished when none of it was.
+private let mostThatIsOver = 8
 /// Two looks further apart than this have not seen everything between them. This Mac slept, or the computer was away.
 private let mostBetweenLooks: TimeInterval = 90
 /// How far our idea of the other clock can be off. It counts the time that the reply took.
@@ -252,6 +328,15 @@ public func controlRoom(
     return silence < settling ? .working : .broken(at: record.movedAt)
   }
 
+  /// What moved more than a day ago tells only about itself.
+  func past(_ record: TeamReport.Record) -> MemberState {
+    switch record.end {
+    case .finished: .done(at: record.movedAt)
+    case .failed, .stopped: .broken(at: record.movedAt)
+    case nil: .unknown
+    }
+  }
+
   let paths = report.folders.map { report.root + "/" + $0.path }
   let worked = Dictionary(records.map { ($0.session, $0.movedAt) }, uniquingKeysWith: max)
   // The deepest folder around it, or the centre for one that is in no team. A session in a worktree of a team belongs to
@@ -291,8 +376,9 @@ public func controlRoom(
     }
     let head = open.filter { own.contains($0.id) }.min { rank($0) < rank($1) }
 
-    let work = folder.records.map { (record: $0, state: state($0)) }
-    let byType = Dictionary(grouping: work, by: \.record.type)
+    let records = folder.records.map { (record: $0, state: state($0)) }
+    let byType = Dictionary(grouping: records, by: \.record.type)
+    let older = Dictionary(grouping: folder.older.map { (record: $0, state: past($0)) }, by: \.record.type)
     /// Whoever is at work counts as that, whatever else it did. Otherwise the last thing it did counts.
     func order(_ state: MemberState) -> Int {
       switch state {
@@ -301,26 +387,40 @@ public func controlRoom(
       case .broken, .done, .idle, .unknown: 0
       }
     }
+    func work(_ record: TeamReport.Record, _ state: MemberState) -> ControlRoom.Work {
+      ControlRoom.Work(
+        id: record.id, type: record.type, task: record.task, state: state == .idle ? .done(at: record.movedAt) : state,
+        session: record.session, folder: record.folder, isPassedOn: record.isPassedOn, phase: record.phase,
+        startedAt: record.startedAt, movedAt: record.movedAt, action: order(state) > 0 ? record.action : nil,
+        result: record.end == .finished ? record.result : nil)
+    }
     let members = folder.members.map { member in
-      let latest = byType[member.name]?.max { (order($0.state), $0.record.movedAt) < (order($1.state), $1.record.movedAt) }
+      let new = byType[member.name] ?? []
+      let latest = new.max { (order($0.state), $0.record.movedAt) < (order($1.state), $1.record.movedAt) }
+      let over = new.filter { order($0.state) == 0 } + (older[member.name] ?? [])
+      let told = over.prefix(mostThatIsOver)
+      let finished = told.contains { $0.record.end == .finished } ? nil : over.first { $0.record.end == .finished }
       return ControlRoom.Member(
         id: member.name, role: member.role, color: member.color, state: latest?.state ?? .idle, task: latest?.record.task,
-        picture: picture(member.name))
+        picture: picture(member.name), work: (new.filter { order($0.state) > 0 } + told + [finished].compactMap(\.self)).map(work),
+        leavesOut: over.count > told.count || !report.isWholeWeek)
     }
     let known = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let finished = byType.mapValues { $0.filter { $0.record.end == .finished }.map(\.record.movedAt).max() ?? .distantPast }
-    let broken = work.compactMap { record, state -> ControlRoom.BrokenWork? in
+    let broken = records.compactMap { record, state -> ControlRoom.BrokenWork? in
       guard case .broken(let at) = state, at > finished[record.type] ?? .distantPast else { return nil }
       let member = known[record.type]
       return ControlRoom.BrokenWork(
         id: record.id,
-        member: ControlRoom.Member(id: record.type, role: member?.role, color: member?.color, state: state, task: record.task, picture: member?.picture),
+        member: ControlRoom.Member(
+          id: record.type, role: member?.role, color: member?.color, state: state, task: record.task, picture: member?.picture,
+          work: [work(record, state)]),
         isHelper: member == nil, at: at)
     }
-    let helpers = work.filter { known[$0.record.type] == nil }.map(\.state).filter {
-      switch $0 {
-      case .working, .quiet, .unknown: true
-      case .broken, .done, .idle: false
+    let helpers = records.filter { known[$0.record.type] == nil }.compactMap { record, state -> ControlRoom.Work? in
+      switch state {
+      case .working, .quiet, .unknown: work(record, state)
+      case .broken, .done, .idle: nil
       }
     }
     let folderName = ((folder.path == "." ? report.root : folder.path) as NSString).lastPathComponent

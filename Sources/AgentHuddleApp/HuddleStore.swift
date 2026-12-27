@@ -18,6 +18,21 @@ final class HuddleStore {
     case look
   }
 
+  /// What the control room is showing.
+  enum Place: Equatable {
+    case home
+    /// By the folder of the team, with whoever is selected there.
+    case team(String, Person)
+  }
+
+  enum Person: Hashable {
+    case head
+    /// By what Claude calls it.
+    case member(String)
+    /// By the id of its work, because several helpers go by the same name.
+    case helper(String)
+  }
+
   private(set) var snapshot = Snapshot.empty
   private(set) var notice: String?
   var route = Route.home {
@@ -31,10 +46,17 @@ final class HuddleStore {
   /// The owner closed the card under the strip; stays closed until a new request arrives.
   var stripCollapsed = false
   private(set) var barOpen = false
-  /// The window with the teams.
+  /// The window with the teams. It opens on its first page, because what waits has to be the first thing seen.
   var roomOpen = false {
-    didSet { if roomOpen != oldValue { onChange?() } }
+    didSet {
+      guard roomOpen != oldValue else { return }
+      if !roomOpen { place = .home }
+      onChange?()
+    }
   }
+  private(set) var place = Place.home
+  /// Counts the clicks on somebody, because one on whoever is selected already changes no place and has to do something too.
+  private(set) var choices = 0
 
   var mode: Mode {
     didSet {
@@ -83,6 +105,7 @@ final class HuddleStore {
     if next.requests.contains(where: { !known.contains($0.id) && !$0.phase.isClosed }) { stripCollapsed = false }
     snapshot = next
     if let id = routeSession, !next.sessions.contains(where: { $0.id == id }) { route = .home }
+    go(to: place)
     onChange?()
   }
 
@@ -220,6 +243,22 @@ final class HuddleStore {
     setBarOpen(false)
     roomOpen = true
     onShowRoom?()
+  }
+
+  func show(_ team: String, _ person: Person = .head) {
+    choices += 1
+    go(to: .team(team, person))
+  }
+
+  func goHome() { go(to: .home) }
+
+  /// A team that is gone leads home, and somebody who is gone leads to the head.
+  private func go(to wanted: Place) {
+    var next = Place.home
+    if case .team(let id, let person) = wanted, let team = snapshot.controlRoom?.team(id) {
+      next = .team(id, team.member(person) == nil ? .head : person)
+    }
+    if place != next { place = next }
   }
 
   func setRoomVisible(_ visible: Bool) {

@@ -35,7 +35,9 @@ func run(
         process.arguments = arguments
         process.environment = environment
         if let input {
-          // Written before the program starts, so it has to fit into the pipe, and that holds 64 KB.
+          // Written before the program starts, so it has to fit into the pipe, and that holds 64 KB. One byte more and this
+          // would wait for a reader for ever.
+          guard input.count <= 64 << 10 else { return continuation.resume(returning: nil) }
           let pipe = Pipe()
           try? pipe.fileHandleForWriting.write(contentsOf: input)
           try? pipe.fileHandleForWriting.close()

@@ -29,10 +29,44 @@ import Testing
   }
 
   /// `clock` is how far ours is ahead of theirs, and `took` how long the look went on after they told their time.
-  private func report(_ lines: [String], clock: TimeInterval = 0, took: TimeInterval = 0) throws -> TeamReport {
+  private func parse(_ lines: [String], clock: TimeInterval, took: TimeInterval) throws -> TeamReport {
     let text = ["now\t\(Int(now.timeIntervalSince1970))", "root\t/work", "team\tmap",
       "member", "|name: tovan", "member", "|name: suri"] + lines + ["end", ""]
     return try #require(TeamReport.parse(Data(text.joined(separator: "\n").utf8), receivedAt: now.addingTimeInterval(clock + took)))
+  }
+
+  private func report(_ lines: [String], clock: TimeInterval = 0, took: TimeInterval = 0) throws -> TeamReport {
+    let read = try parse(lines, clock: clock, took: took), later = try parse(lines + earlier, clock: clock, took: took)
+    #expect(later.folders.map(\.records) == read.folders.map(\.records) && later.center.records == read.center.records)
+    #expect(later.unreadable == read.unreadable && later.isForeign == read.isForeign && later.movedAt == read.movedAt)
+    #expect(later.folders[0].older.count == read.folders[0].older.count + 5 && later.center.older.map(\.id) == ["old-f"])
+    return read
+  }
+
+  /// Work of two to six days ago, by the same people and by others. Every report and every room in here is read once
+  /// more with it, and must say the same about today.
+  private var earlier: [String] {
+    let day = 86400.0
+    return [
+      record("old-a", ago: 2 * day, meta: #","finished":true"#), record("old-b", ago: 3 * day),
+      record("old-c", by: "gone", type: "suri", ago: 4 * day, workflow: true), "failed-before\told-c",
+      record("old-d", type: "suri", ago: 5 * day, workflow: true), "finished-before\told-d",
+      record("old-e", type: "Explore", ago: 6 * day),
+      record("old-f", by: "c", type: "Explore", ago: 2 * day, project: "-work", cwd: "/work"),
+      odd("old-x", "{", ago: 2 * day), odd("old-y", "{", ago: 3 * day), odd("old-z", #"{"kind":"tovan"}"#, ago: 6 * day),
+    ]
+  }
+
+  /// Everything but what it tells about the last week.
+  private func today(_ room: ControlRoom) -> ControlRoom {
+    func today(_ team: ControlRoom.Team) -> ControlRoom.Team {
+      ControlRoom.Team(
+        id: team.id, name: team.name, headName: team.headName, headPicture: team.headPicture, head: team.head, sessions: team.sessions,
+        movedAt: team.movedAt, waits: team.waits,
+        members: team.members.map { .init(id: $0.id, role: $0.role, color: $0.color, state: $0.state, task: $0.task, picture: $0.picture) },
+        helpers: team.helpers, broken: team.broken)
+    }
+    return ControlRoom(host: room.host, readAt: room.readAt, center: today(room.center), teams: room.teams.map(today))
   }
 
   private static let busy = #"[{"sessionId":"h1","status":"busy","cwd":"/work/map"}]"#
@@ -45,9 +79,13 @@ import Testing
     let rows = mergeSessions(
       agents: [], remote: list, desktop: [:], transcripts: [:], requests: [], requestCwds: [:]
     ) { _, _, _ in (.initials("M"), nil) }
-    return controlRoom(
-      settings, try report(lines, took: took), agents: list, sessions: rows, memory: &memory, now: now.addingTimeInterval(later)
-    ) { _ in nil }
+    func room(_ report: TeamReport, _ memory: inout RoomMemory) -> ControlRoom {
+      controlRoom(settings, report, agents: list, sessions: rows, memory: &memory, now: now.addingTimeInterval(later)) { _ in nil }
+    }
+    var other = memory
+    let (found, after) = (room(try report(lines, took: took), &memory), room(try parse(lines + earlier, clock: 0, took: took), &other))
+    #expect(today(after) == today(found) && other == memory)
+    return found
   }
 
   private func room(_ lines: [String], agents: String = busy, later: TimeInterval = 0) throws -> ControlRoom {
@@ -102,7 +140,7 @@ import Testing
   /// A project that was moved has its history twice, and one record is one piece of work.
   @Test func whatIsThereTwiceCountsOnce() throws {
     let helper = record("a", type: "general-purpose", ago: 10)
-    #expect(try room([helper, helper]).teams[0].helpers == [.working])
+    #expect(try room([helper, helper]).teams[0].helpers.map(\.state) == [.working])
     #expect(try report([helper, helper]).folders[0].records.count == 1)
   }
 
@@ -111,7 +149,7 @@ import Testing
       record("a", type: "workflow-subagent", ago: 10, workflow: true), record("b", type: "Explore", ago: 20),
       record("c", type: "Explore", ago: 20, meta: #","finished":true"#), record("d", type: "Explore", ago: 700),
     ]).teams[0]
-    #expect(team.helpers == [.working, .working, .quiet(since: now.addingTimeInterval(-700))])
+    #expect(team.helpers.map(\.state) == [.working, .working, .quiet(since: now.addingTimeInterval(-700))])
     #expect(team.members.allSatisfy { $0.state == .idle })
   }
 
@@ -209,6 +247,8 @@ import Testing
     ], agents: Self.idle).teams[0]
     #expect(team.broken.map(\.id) == ["c", "b", "a"] && team.broken.map(\.isHelper) == [true, false, false])
     #expect(team.broken[1].member.id == "tovan" && team.broken[1].member.task == "Chart b" && team.helpers.isEmpty)
+    // Each tells about itself, also when somebody lost two.
+    #expect(team.broken.map { $0.member.work.map(\.id) } == [["c"], ["b"], ["a"]] && team.broken.allSatisfy { $0.member.work[0].session.raw == "h1" })
   }
 
   /// A head died with three members at work. The next one is busy and has finished some work already.
@@ -311,7 +351,7 @@ import Testing
   @Test func helpersOfTheCentreCount() throws {
     let agents = #"[{"sessionId":"c","status":"busy","cwd":"/work"}]"#
     let center = try room([record("a", by: "c", type: "Explore", ago: 5, project: "-work", cwd: "/work")], agents: agents).center
-    #expect(center.helpers == [.working])
+    #expect(center.helpers.map(\.state) == [.working])
   }
 
   /// The old ones around still make sense, and would make everybody look as if they rested.
@@ -449,6 +489,184 @@ import Testing
     #expect(try after(7200, said: 34) == first)
     // A head can write something while a member asks.
     #expect(try after(60, said: 50) == first)
+  }
+
+  /// The work of the member named tovan, as it is told on the page.
+  private func work(_ lines: [String], agents: String = busy) throws -> [ControlRoom.Work] {
+    try #require(try room(lines, agents: agents).teams[0].members.first { $0.id == "tovan" }).work
+  }
+
+  /// The chart lets go of what is done after an hour. The page looks back a week.
+  @Test func workKeepsHowItEndedForAWeek() throws {
+    func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seconds) }
+    let day = 86400.0
+    let told = try work([
+      record("on", ago: 5), record("done", ago: 60, meta: #","finished":true"#), record("hours", ago: 7200, meta: #","finished":true"#),
+      record("lost", by: "gone", ago: 9000), record("days", ago: 2 * day, meta: #","finished":true"#), record("open", ago: 3 * day),
+      record("journal", ago: 4 * day, workflow: true), "finished-before\tjournal", record("failed", ago: 5 * day, workflow: true),
+      "failed-before\tfailed", record("stopped", ago: 6 * day, meta: #","stoppedByUser":true"#),
+      record("gone", ago: 8 * day, meta: #","finished":true"#),
+    ])
+    #expect(told.map(\.id) == ["on", "done", "hours", "lost", "days", "open", "journal", "failed", "stopped"])
+    #expect(told.map(\.state) == [
+      .working, .done(at: ago(60)), .done(at: ago(7200)), .broken(at: ago(9000)), .done(at: ago(2 * day)), .unknown,
+      .done(at: ago(4 * day)), .broken(at: ago(5 * day)), .broken(at: ago(6 * day)),
+    ])
+    #expect(told[0].session.raw == "h1" && told[0].task == "Chart on" && told[0].startedAt == ago(65) && told[0].movedAt == ago(5))
+  }
+
+  @Test func whatGoesOnIsNeverCutAndOnlyTheNewestOfTheRestIsTold() throws {
+    let on = (0..<11).map { record("on\($0)", ago: 100 + 100 * Double($0)) }
+    let over = (0..<7).map { record("over\($0)", ago: 10 + Double($0), meta: #","finished":true"#) }
+    let older = (0..<5).map { record("older\($0)", ago: 90000 + Double($0), meta: #","finished":true"#) }
+    let told = try work(older + over + on)
+    #expect(told.map(\.id) == (0..<11).map { "on\($0)" } + (0..<7).map { "over\($0)" } + ["older0"])
+    #expect(told[4].state == .working && told[5].state == .quiet(since: now.addingTimeInterval(-600)))
+  }
+
+  /// Everything it was asked for since then broke off, and what it handed over is still the last there is.
+  @Test func theLastThingThatWasFinishedIsAlwaysTold() throws {
+    let failed = (0..<9).map { record("failed\($0)", ago: 100 + Double($0), meta: #","stoppedByUser":true"#) }
+    let done = [200.0, 300, 90000].map { record("done\(Int($0))", ago: $0, meta: #","finished":true"#) }
+    #expect(try work(failed + done).map(\.id) == (0..<8).map { "failed\($0)" } + ["done200"])
+    #expect(try work(failed + done.suffix(1)).map(\.id) == (0..<8).map { "failed\($0)" } + ["done90000"])
+    #expect(try work(Array(failed.prefix(7)) + done).map(\.id) == (0..<7).map { "failed\($0)" } + ["done200"])
+  }
+
+  /// Nobody can be said to have done nothing when some of the week was not read.
+  @Test func whatWasLeftOutIsSaidToBeSo() throws {
+    func leavesOut(_ lines: [String], week: [String]? = []) throws -> [Bool] {
+      let today = ["now\t\(Int(now.timeIntervalSince1970))", "root\t/work", "team\tmap", "member", "|name: tovan", "member", "|name: suri"]
+      func data(_ lines: [String]) -> Data { Data(lines.map { $0 + "\n" }.joined().utf8) }
+      let report = try #require(TeamReport.parse(data(today + lines + ["end"]), week: week.map(data), receivedAt: now))
+      var memory = RoomMemory()
+      return controlRoom(settings, report, agents: [], sessions: [], memory: &memory, now: now) { _ in nil }.teams[0].members.map(\.leavesOut)
+    }
+    let eight = (0..<8).map { record("a\($0)", ago: 100 + Double($0), meta: #","finished":true"#) }
+    let older = record("older", ago: 200_000)
+    #expect(try leavesOut(eight, week: ["end"]) == [false, false])
+    #expect(try leavesOut(eight, week: [older, "end"]) == [true, false])
+    #expect(try leavesOut(eight, week: nil) == [true, true])
+    #expect(try leavesOut([], week: [older, "cut", "end"]) == [true, true])
+    #expect(try leavesOut(["cut"], week: ["end"]) == [true, true])
+  }
+
+  /// The week is read only now and then, and stays while the days go on.
+  @Test func whatTheWeekSaysGivesWayToWhatIsNewer() throws {
+    func read(_ lines: [String], week: [String]) throws -> [TeamReport.Record] {
+      let today = ["now\t\(Int(now.timeIntervalSince1970))", "root\t/work", "team\tmap", "member", "|name: tovan"]
+      func data(_ lines: [String]) -> Data { Data((lines + ["end", ""]).joined(separator: "\n").utf8) }
+      let folder = try #require(TeamReport.parse(data(today + lines), week: data(week), receivedAt: now)).folders[0]
+      return folder.records + folder.older
+    }
+    let before = record("a", ago: 86_000, workflow: true), mark = "finished-before\ta"
+    // It turned a day old since, and is no longer among the work of today.
+    #expect(try read([], week: [record("a", ago: 86_500, workflow: true), mark]).map(\.end) == [.finished])
+    #expect(try read([before], week: [before, mark]).map(\.end) == [nil])
+    #expect(try read([before, "finished\ta"], week: [before, mark]).map(\.end) == [.finished])
+    let again = try read([record("a", ago: 5, workflow: true)], week: [record("a", ago: 86_500, workflow: true), mark])
+    #expect(again.map(\.end) == [nil] && again.map(\.movedAt) == [now.addingTimeInterval(-5)])
+    #expect(again.map(\.startedAt) == [now.addingTimeInterval(-86_560)])
+  }
+
+  /// After /clear the work goes on under the new session. Its file is empty at first, and then begins in the middle.
+  @Test func afterAClearTheStartAndTheTeamStay() throws {
+    let old = record("a", ago: 3600, project: "-work-map-docs", cwd: "/work/map/docs")
+    func copy(_ row: Double?) -> String {
+      let moved = now.addingTimeInterval(-(row ?? 30))
+      return ["record", "\(Int(moved.timeIntervalSince1970))", row == nil ? "-" : iso(moved), row == nil ? "-" : iso(moved), "-work-map-docs", "h2",
+        "a", "direct", row == nil ? "-" : "/work/map/docs", #"{"agentType":"tovan"}"#].joined(separator: "\t")
+    }
+    let agents = #"[{"sessionId":"h2","status":"busy","cwd":"/work/map/docs"}]"#
+    for new in [copy(nil), copy(20)] {
+      for lines in [[old, new], [new, old]] {
+        let told = try work(lines, agents: agents)
+        #expect(told.map(\.state) == [.working] && told.map(\.folder) == ["docs"] && told[0].session.raw == "h2")
+        #expect(told[0].startedAt == now.addingTimeInterval(-3660))
+      }
+    }
+  }
+
+  /// It is named only when it is not where the head of the team is. In the last case the project was moved.
+  @Test(arguments: [
+    ("-work-map", "/work/map/docs", nil), ("-work-map-docs", "/work/map/docs/x", "docs"),
+    ("-work-map--claude-worktrees-x", "/work/map/.claude/worktrees/x", nil),
+    ("-work-map-docs--claude-worktrees-x", "/work/map/docs/.claude/worktrees/x", "docs"), ("-work-map", "/old/place", nil),
+  ] as [(String, String, String?)])
+  func workNamesTheFolderItWasAskedForIn(project: String, cwd: String, folder: String?) throws {
+    #expect(try work([record("a", ago: 5, project: project, cwd: cwd)]).map(\.folder) == [folder])
+  }
+
+  @Test func workOfTheCentreNamesItsFolderToo() throws {
+    let lines = [
+      record("root", type: "Explore", ago: 5, project: "-work", cwd: "/work/notes"),
+      record("notes", type: "Explore", ago: 6, project: "-work-notes", cwd: "/work/notes"),
+    ]
+    #expect(try room(lines).center.helpers.map(\.folder) == [nil, "notes"])
+  }
+
+  @Test func workSaysWhetherItWasPassedOnAndItsPhase() throws {
+    let told = try work([
+      record("a", ago: 5, meta: #","spawnDepth":1"#), record("b", ago: 6, meta: #","spawnDepth":2"#), record("c", ago: 7),
+      record("d", ago: 8, workflow: true, meta: #","spawnDepth":1,"workflowPhase":"Re\u202Eview""#),
+    ])
+    #expect(told.map(\.isPassedOn) == [false, true, false, false] && told.map(\.phase) == [nil, nil, nil, "Re⟨U+202E⟩view"])
+    let helper = try room([record("a", type: "Explore", ago: 5, meta: #","spawnDepth":3,"workflowPhase":"Look""#)]).teams[0].helpers[0]
+    #expect(helper.isPassedOn && helper.phase == "Look" && helper.type == "Explore")
+  }
+
+  /// The history of a project that was moved is there twice, also after days.
+  @Test func oldWorkThatIsThereTwiceCountsOnce() throws {
+    let stale = record("a", ago: 200_000), whole = record("a", ago: 190_000, project: "-work-map--claude-worktrees-x", meta: #","finished":true"#)
+    for copies in [[stale, whole], [whole, stale]] {
+      #expect(try work(copies).map(\.state) == [.done(at: now.addingTimeInterval(-190_000))])
+    }
+    // The whole history was copied with its times, and only one of the two folders is a team today.
+    let copies = ["map", "tide"].map { record("a", ago: 190_000, project: "-work-\($0)", cwd: "/work/tide", meta: #","finished":true"#) }
+    for copies in [copies, copies.reversed()] { #expect(try work(copies).map(\.id) == ["a"]) }
+    // The copy that ended lay still for days, and the other one goes on.
+    #expect(try work([record("a", ago: 5), whole]).map(\.state) == [.working])
+    // It was sent on today, after the other copy had ended today.
+    let ended = record("a", ago: 7200, project: "-work-map-old", meta: #","finished":true"#)
+    for copies in [[record("a", ago: 5), ended], [ended, record("a", ago: 5)]] { #expect(try work(copies).map(\.state) == [.working]) }
+    // Both went equally far, and only one of them says that it ended.
+    for copies in [[record("a", ago: 7200), ended], [ended, record("a", ago: 7200)]] {
+      #expect(try work(copies).map(\.state) == [.done(at: now.addingTimeInterval(-7200))])
+    }
+  }
+
+  /// The day and the week can each be below every limit of the script.
+  @Test func whatIsTooMuchForBothTogetherIsSaidToBeMissing() throws {
+    func report(_ count: Int) throws -> TeamReport {
+      let head = "now\t\(Int(now.timeIntervalSince1970))\nroot\t/work\nteam\tmap\n"
+      let today = (0..<2000).map { record("a\($0)", ago: 60) }, week = (0..<count).map { record("b\($0)", ago: 100_000) }
+      return try #require(TeamReport.parse(
+        Data((head + today.joined(separator: "\n") + "\nend\n").utf8), week: Data(week.joined(separator: "\n").utf8), receivedAt: now))
+    }
+    #expect(try report(2000).isWholeWeek && !report(2001).isWholeWeek)
+  }
+
+  /// The journal says that it had ended days ago, and it has moved since.
+  @Test func anOldMarkSaysNothingAboutWorkThatWentOn() throws {
+    #expect(try tovan([record("a", ago: 5, workflow: true), "finished-before\ta"]) == .working)
+    #expect(try tovan([record("a", ago: 5, workflow: true), "finished-before\ta", "finished\ta"]) == .done(at: now.addingTimeInterval(-5)))
+  }
+
+  /// What was read of its transcript belongs to work that goes on, or to work that is done.
+  @Test func whatItDoesAndWhatCameOfItAreNotToldAtTheWrongTime() throws {
+    var read = try report([
+      record("on", ago: 5), record("quiet", ago: 700), record("done", ago: 60, meta: #","finished":true"#),
+      record("stopped", ago: 70, meta: #","stoppedByUser":true"#), record("lost", by: "gone", ago: 80),
+    ])
+    for index in read.folders[0].records.indices {
+      (read.folders[0].records[index].action, read.folders[0].records[index].result) = ("Edit a.swift", .text("All good"))
+    }
+    let list = try #require(AgentEntry.parseList(Data(Self.busy.utf8), host: "harbor"))
+    var memory = RoomMemory()
+    let told = controlRoom(settings, read, agents: list, sessions: [], memory: &memory, now: now) { _ in nil }.teams[0].members[0].work
+    #expect(told.map(\.id) == ["on", "quiet", "done", "stopped", "lost"])
+    #expect(told.map(\.action) == ["Edit a.swift", "Edit a.swift", nil, nil, nil])
+    #expect(told.map(\.result) == [nil, nil, .text("All good"), nil, nil])
   }
 
   @Test func membersComeFromTheirFiles() throws {
