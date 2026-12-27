@@ -143,8 +143,8 @@ public actor Broker: HuddleBroker {
       for (name, other) in others {
         group.addTask {
           // The first look finds the sessions, the second one reads what they do.
-          if await self.look(at: name, with: other.poller), await other.poller.isBehind {
-            _ = await self.look(at: name, with: other.poller)
+          if await self.look(at: name, with: other.poller, teams: false), await other.poller.missesTranscripts {
+            _ = await self.look(at: name, with: other.poller, teams: false)
           }
         }
       }
@@ -155,13 +155,21 @@ public actor Broker: HuddleBroker {
     return snapshot.sessions
   }
 
-  /// One look at the teams without opening the socket. Nil when the owner has set up no control room.
-  public func teams() async -> (room: ControlRoom, unreadable: Int)? {
+  /// The teams without opening the socket. Nil when the owner has set up no control room. The first look finds the work
+  /// and the second one reads what came of all of it. There are no more, because the app may be looking as well, and some
+  /// servers turn away whoever comes too often.
+  public func teams(withResults: Bool = true) async -> (room: ControlRoom, unreadable: Int)? {
     guard let host = avatars.config.controlRoom?.host else { return room().map { ($0, 0) } }
     let poller = poller(for: host)
     others[host] = Other(poller: poller, task: nil)
+    func found() -> (room: ControlRoom, unreadable: Int)? { room().map { ($0, others[host]?.unreadableRecords ?? 0) } }
     _ = await look(at: host, with: poller)
-    return room().map { ($0, others[host]?.unreadableRecords ?? 0) }
+    let first = found()
+    guard withResults, first?.room.trouble == nil, await poller.missesDetails else { return first }
+    _ = await look(at: host, with: poller, most: .max)
+    let second = found()
+    // What the first one has brought must not be lost with this one.
+    return second?.room.trouble == nil ? second : first
   }
 
   /// How well each source can be read. Counts only: the sources hold private work.
@@ -428,7 +436,8 @@ public actor Broker: HuddleBroker {
       failures = await look(at: name, with: poller) ? 0 : failures + 1
       if failures == 0, isFirst {
         isFirst = false
-        // The first look finds the sessions, the second one reads what they do. Nobody should wait 10 s for that.
+        // The first look finds the sessions and the work, the second one reads what they do. Nobody should wait 10 s for
+        // that. There is no third one, because some computers turn away whoever comes too often.
         if await poller.isBehind {
           try? await Task.sleep(for: .seconds(min(1, options.busyPoll)))
           continue
@@ -458,7 +467,7 @@ public actor Broker: HuddleBroker {
 
   /// False when the computer did not answer. It can be switched off, and on again, while this waits. What was asked for
   /// before that no longer counts.
-  private func look(at name: String, with poller: HostPoller) async -> Bool {
+  private func look(at name: String, with poller: HostPoller, teams: Bool = true, most: Int? = nil) async -> Bool {
     func update(_ change: (inout Other) -> Void) -> Bool {
       guard var other = others[name], other.poller === poller else { return false }
       change(&other)
@@ -467,8 +476,8 @@ public actor Broker: HuddleBroker {
       return true
     }
     let settings = avatars.config.controlRoom
-    let root = settings?.host == name ? settings?.root : nil
-    guard let found = await poller.look(teamsIn: root) else {
+    let root = teams && settings?.host == name ? settings?.root : nil
+    guard let found = await poller.look(teamsIn: root, most: most) else {
       _ = update { if case .unreachable = $0.contact {} else { $0.contact = .unreachable(since: Date()) } }
       return false
     }

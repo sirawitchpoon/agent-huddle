@@ -10,7 +10,7 @@ let usage = """
                              dismiss <id>
                              quit
   huddlectl serve --list   print the sessions once and exit
-  huddlectl teams          print the teams of the control room once and exit
+  huddlectl teams          print the teams of the control room once and exit. Results are only counted
   huddlectl doctor         say which sources can be read, in counts only
   """
 
@@ -77,9 +77,10 @@ func list() async {
   for session in sessions {
     let progress = session.steps.progress.map { "\($0.done)/\($0.total)" } ?? "-"
     let place = session.host.map { "on \($0)" } ?? ""
-    // A name can come from another computer and hold something that a terminal would obey.
-    let (title, folder) = (session.title.showingHiddenInProse, session.projectRoot.showingHiddenInProse)
-    print("\(session.state)\t\(progress)\t\(title)\t\(folder)\t\(describe(session.open))\t\(place)")
+    // They can come from another computer and hold something that a terminal would obey.
+    let (state, title) = ("\(session.state)".showingHiddenInProse, session.title.showingHiddenInProse)
+    let folder = session.projectRoot.showingHiddenInProse
+    print("\(state)\t\(progress)\t\(title)\t\(folder)\t\(describe(session.open))\t\(place)")
   }
   let linked = sessions.count { if case .deepLink = $0.open { true } else { false } }
   let remote = sessions.count { $0.host != nil }
@@ -90,12 +91,26 @@ func teams() async {
   guard let (room, unreadable) = await Broker().teams() else { return print("no controlRoom in config.json") }
   if let trouble = room.trouble { return print("\(room.host): \(trouble)") }
   for team in [room.center] + room.teams {
-    let head = team.head.map { "\($0.state)" } ?? "not open"
+    let head = team.head.map { "\($0.state)".showingHiddenInProse } ?? "not open"
     print("\(team.name.showingHiddenInProse)\t\(team.id.showingHiddenInProse)\t\(head)\t\(team.sessions.count) sessions, \(team.helpers.count) helpers")
-    for work in team.broken { print("  broken: \(work.member.id)\t\(work.member.task ?? "")") }
-    for member in team.members { print("  \(member.id)\t\(member.state)\t\(member.task ?? "")") }
+    for work in team.broken { print("  broken: \(work.member.id.showingHiddenInProse)\t\(work.member.task ?? "")") }
+    for member in team.members {
+      print("  \(member.id)\t\(member.state)\t\(member.task ?? "")")
+      if let work = member.work.first { print("    " + describe(work)) }
+    }
   }
   print("\(room.teams.count) teams, \(room.teams.map(\.members.count).reduce(0, +)) members, \(unreadable) records cannot be read")
+}
+
+/// The words of a result are private, and this is made to be pasted somewhere.
+func describe(_ work: ControlRoom.Work) -> String {
+  let told = switch work.result {
+  case .text(let text): "result of \(text.count) characters"
+  case .fields(let fields):
+    "result of \(fields.count) parts, \(fields.map { if case .text(let text) = $0.value { text.count } else { 0 } }.reduce(0, +)) characters"
+  case nil: work.action ?? "nothing more known"
+  }
+  return "\(work.state)\tstarted \(work.startedAt.map { "\($0)" } ?? "-")\t\(told)"
 }
 
 func doctor() async {
@@ -109,7 +124,7 @@ func doctor() async {
     let name = host.name.padding(toLength: max(17, host.name.count), withPad: " ", startingAt: 0)
     print("host \(name)  \(host.sessions.map { "\($0) sessions" } ?? "cannot be read")")
   }
-  if let (room, unreadable) = await Broker(paths: paths).teams() {
+  if let (room, unreadable) = await Broker(paths: paths).teams(withResults: false) {
     let members = room.teams.map(\.members.count).reduce(0, +)
     let read = "\(room.teams.count) teams, \(members) members, \(unreadable) records cannot be read"
     print("control room            \(room.trouble.map { "\($0)" } ?? read)")

@@ -105,7 +105,7 @@ import Testing
       Issue.record("\(states)")
       return
     }
-    #expect(team.helpers == [.working] && team.head?.state == .working && team.broken.map(\.id) == ["a3"])
+    #expect(team.helpers.map(\.state) == [.working] && team.head?.state == .working && team.broken.map(\.id) == ["a3"])
     #expect(team.members.first { $0.id == "tovan" }?.task == "Chart")
   }
 
@@ -129,7 +129,7 @@ import Testing
     try addRecord("a1", #"{"agentType":"tovan"}"#, in: "map/docs")
     try addRecord("a2", #"{"agentType":"Explore"}"#, session: "c1", in: "")
     let room = try #require(await sandbox.broker().teams()).room
-    #expect(room.teams[0].members[0].state == .working && room.center.helpers == [.working])
+    #expect(room.teams[0].members[0].state == .working && room.center.helpers.map(\.state) == [.working])
   }
 
   /// `/clear` gives the session a new id at once. The member goes on, and writes its next row only when its command ends.
@@ -142,6 +142,31 @@ import Testing
       #"{"agentType":"tovan","description":"Long"}"#, to: project(base + "/map").appending(path: "h2/subagents/agent-a1.meta.json"))
     let team = try #require(await sandbox.broker().teams()).room.teams[0]
     #expect(team.members[0].state == .working && team.broken.isEmpty)
+  }
+
+  /// It ended a moment less than a day ago, and the search for the teams takes longer than that moment. The record and the
+  /// mark of its end must turn old together, or it looks as if it had broken off.
+  @Test func finishedWorkDoesNotBreakWhenItTurnsADayOld() async throws {
+    try addMember("tovan", to: "map")
+    try setAgents(#"[{"sessionId":"h1","status":"idle","cwd":"\#(base)/map"}]"#)
+    let find = home.appending(path: "bin/find")
+    try write("#!/bin/sh\nsleep 0.7\nexec /usr/bin/find \"$@\"\n", to: find)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: find.path)
+    let folder = project(base + "/map").appending(path: "h1/subagents/workflows/wf_1")
+    for left in [0.6, 1.2, 1.8] {
+      try addRecord("a1", #"{"agentType":"tovan"}"#, in: "map", below: "workflows/wf_1", minutesAgo: 1440 - left / 60)
+      let journal = folder.appending(path: "journal.jsonl")
+      try write(#"{"type":"result","agentId":"a1"}"# + "\n", to: journal)
+      for file in [journal, folder.appending(path: "agent-a1.jsonl")] {
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: left - 86400)], ofItemAtPath: file.path)
+      }
+      let team = try #require(await sandbox.broker().teams(withResults: false)).room.teams[0]
+      #expect(team.broken.isEmpty && team.members[0].state == .idle, "\(left): \(team.members[0].state)")
+      guard case .done = team.members[0].work.first?.state else {
+        Issue.record("\(left): \(team.members[0].work)")
+        continue
+      }
+    }
   }
 
   /// One agent of a workflow failed while the others go on. The result of another one tells about it.

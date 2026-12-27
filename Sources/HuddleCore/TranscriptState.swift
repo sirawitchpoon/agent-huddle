@@ -86,7 +86,7 @@ extension StepList {
   }
 }
 
-private func describe(_ tool: String, _ input: JSONObject) -> String {
+func describe(_ tool: String, _ input: JSONObject) -> String {
   if let description = input.string("description"), !description.isEmpty { return description }
   let name = tool.hasPrefix("mcp__") ? tool.components(separatedBy: "__").last ?? tool : tool
   let path = input.string("file_path") ?? input.string("notebook_path")

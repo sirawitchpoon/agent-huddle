@@ -61,6 +61,12 @@ enum PersonLook: Equatable {
   var isBright: Bool { self == .waiting || self == .working }
   var isDim: Bool { self == .idle || self == .notOpen || self == .unknown }
 
+  /// Of the words about it.
+  func ink(isPast: Bool) -> Color {
+    if isPast { return Night.quiet }
+    return self == .waiting ? Night.alertText : self == .broken ? Night.trouble : Night.quiet
+  }
+
   var weight: StarChart.Weight {
     switch self {
     case .waiting, .broken: .trouble
@@ -92,10 +98,11 @@ extension ControlRoom.Member {
     }
   }
 
-  func help(at now: Date) -> String {
-    let when = endedAt.map { "เมื่อ \(span(from: $0, to: now))ก่อน" }
-    return [[name, words(at: now), when].compactMap(\.self).joined(separator: " "), task.map { "งาน: \($0)" }, role]
-      .compactMap(\.self).joined(separator: "\n")
+  func help(_ time: RoomTime) -> String {
+    let when = endedAt.map { "เมื่อ \(span(from: $0, to: time.shownAt))ก่อน" }
+    let first = [name, words(at: time.shownAt), when].compactMap(\.self).joined(separator: " ")
+    return [(time.isPast ? "\(time.on(time.shownAt)): " : "") + first, task.map { "งาน: \($0)" }, role]
+      .compactMap(\.self).joined(separator: "\n").showingHiddenInProse
   }
 }
 
@@ -110,7 +117,39 @@ func span(from start: Date, to end: Date) -> String {
   }
 }
 
-func clock(_ date: Date) -> String { date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_GB")).hour().minute()) }
+/// How a page tells times. When the computer does not answer nothing goes on, so no age may grow.
+struct RoomTime {
+  let now: Date
+  let isPast: Bool
+  /// When everything on the page was true.
+  let shownAt: Date
+
+  init(_ room: ControlRoom, now: Date) {
+    self.now = now
+    isPast = room.trouble != nil
+    shownAt = isPast ? room.readAt ?? now : now
+  }
+
+  /// Before every word about somebody that may no longer be true.
+  var then: String { isPast ? "ตอนนั้น" : "" }
+
+  /// The day is told by today, also in what is past, or yesterday evening would look like this one.
+  func at(_ date: Date) -> String {
+    let calendar = Calendar.current
+    let clock = date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_GB")).hour().minute())
+    if calendar.isDate(date, inSameDayAs: now) { return clock }
+    if let before = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: before) { return "เมื่อวาน \(clock)" }
+    return "\(date.formatted(Date.FormatStyle(locale: Locale(identifier: "th_TH")).day().month(.abbreviated))) \(clock)"
+  }
+
+  /// To follow what happened then. Yesterday has that word in it already.
+  func on(_ date: Date) -> String {
+    let time = at(date)
+    return time.hasPrefix("เมื่อ") ? time : "เมื่อ \(time)"
+  }
+
+  func ago(_ date: Date) -> String { isPast ? on(date) : "\(span(from: date, to: now))ก่อน" }
+}
 
 /// The owner's picture of somebody, or a small constellation drawn from the name, in a ring that tells the state.
 struct PersonMark: View {
@@ -122,6 +161,7 @@ struct PersonMark: View {
   /// What shows is no longer known to be true, so nothing shines.
   let isPast: Bool
   let size: CGFloat
+  var isSelected = false
   /// Read away from the main thread, because a dozen large pictures would hold up the floating window as well.
   @State private var loaded: Artwork?
 
@@ -133,6 +173,7 @@ struct PersonMark: View {
     }
     .frame(width: size, height: size)
     .shadow(color: glow, radius: size * 0.2)
+    .overlay { if isSelected { Circle().inset(by: -3).stroke(.white, lineWidth: 2) } }
     .overlay(alignment: look == .waiting ? .topTrailing : .bottomTrailing) { badge }
     .accessibilityHidden(true)
     .task(id: picture) {
@@ -207,6 +248,35 @@ struct PersonMark: View {
         .frame(width: size * 0.34, height: size * 0.34).background(mark.ground, in: Circle())
         .offset(x: size * 0.02, y: look == .waiting ? -size * 0.02 : size * 0.02)
     }
+  }
+}
+
+/// Somebody in a list, with two lines of text.
+struct PersonRow: View {
+  let mark: PersonMark
+  let title: String
+  let detail: String
+
+  var body: some View {
+    HStack(spacing: 10) {
+      mark
+      VStack(alignment: .leading, spacing: 0) {
+        Text(title).foregroundStyle(Night.text).lineLimit(1)
+        Text(detail).font(.system(size: 12.5)).foregroundStyle(Night.quiet).lineLimit(1)
+      }
+    }
+    .help("\(title)\n\(detail)")
+  }
+}
+
+extension GraphicsContext {
+  /// The line between two people. A lit one leads to somebody at work.
+  func link(_ from: CGPoint, _ to: CGPoint, isLit: Bool, isPast: Bool) {
+    var line = Path()
+    line.move(to: from)
+    line.addLine(to: to)
+    let color = isPast ? Color.white.opacity(0.12) : isLit ? Color(hex: 0xBEE1FF).opacity(0.65) : .white.opacity(0.17)
+    stroke(line, with: .color(color), style: StrokeStyle(lineWidth: isLit && !isPast ? 2 : 1.3, dash: isPast ? [4, 6] : []))
   }
 }
 

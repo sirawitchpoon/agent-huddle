@@ -64,6 +64,10 @@ claude plugin uninstall agent-huddle-usage   # ถ้าเคยติดตั
 
 แต่ละทีมคือโฟลเดอร์ที่มีไฟล์สมาชิกใน `.claude/agents` หัวหน้าคือห้องที่เปิดในโฟลเดอร์นั้น เพิ่มโฟลเดอร์ทีมหรือไฟล์สมาชิกแล้วขึ้นเอง
 
+คลิกใครก็ได้เพื่อเปิดหน้าทีมของคนนั้น คลิกสมาชิกแล้วดูว่ากำลังทำอะไร ใครสั่ง เริ่มเมื่อไร และผลงานล่าสุดคืออะไร ย้อนได้ 7 วัน คลิกหัวหน้าแล้วเห็นห้องที่เปิดอยู่ ขั้นตอน และปุ่มเปิดใน Claude กด Esc เพื่อกลับ
+
+<p align="center"><img src="docs/images/team.png" width="720" alt="The page of one team: its head in the middle, the members around it, and the card of the selected member on the right. The names are made up."></p>
+
 ปิดแอปก่อน แล้วเปิดไฟล์ `~/Library/Application Support/AgentHuddle/config.json` ถ้ายังไม่มีให้สร้างใหม่ตามนี้ทั้งไฟล์:
 
 ```json
@@ -99,7 +103,7 @@ claude plugin test mod              # ส่วนเสริม usage
 .build/debug/AgentHuddleApp --demo  # ข้อมูลตัวอย่าง
 .build/debug/AgentHuddleApp --render <โฟลเดอร์>  # ถ่ายภาพทุกหน้าจอ
 .build/debug/huddlectl doctor       # อ่านข้อมูลแต่ละแหล่งได้ไหม
-.build/debug/huddlectl teams        # ทีมในห้องควบคุม อ่านหนึ่งครั้ง
+.build/debug/huddlectl teams        # ทีมในห้องควบคุม อ่านไม่เกินสองครั้ง
 ```
 
 ## ที่มา

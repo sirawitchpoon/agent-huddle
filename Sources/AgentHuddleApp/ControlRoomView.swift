@@ -1,12 +1,13 @@
 import HuddleCore
 import SwiftUI
 
-/// The first page of the control room: what waits for the owner on the left, and who does what as a chart of stars.
+/// The window of the control room. Its first page has what waits for the owner on the left, and who does what as a chart of
+/// stars. A click on somebody leads to the page of the team.
 struct ControlRoomView: View {
   let store: HuddleStore
   static let smallest = CGSize(width: 1180, height: 760)
   static let usual = CGSize(width: 1440, height: 900)
-  private static let barHeight: CGFloat = 54
+  static let barHeight: CGFloat = 54
   private static let column: CGFloat = 352
 
   var body: some View {
@@ -25,23 +26,40 @@ struct ControlRoomView: View {
 
   private func page(_ room: ControlRoom, now: Date) -> some View {
     VStack(spacing: 0) {
-      bar(room, now: now)
-      HStack(alignment: .top, spacing: 0) {
-        ScrollView { WaitingColumn(room: room, now: now, store: store).padding(22) }
-          .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never).frame(width: Self.column + 22)
-        if room.readAt != nil {
-          ChartView(room: room, now: now, store: store).overlay(alignment: .bottom) { if room.teams.isEmpty { noTeams(room) } }
-        } else {
-          Color.clear
-        }
+      if case .team(let id, let person) = store.place, let team = room.team(id) {
+        bar(room, team, now: now)
+        TeamPage(room: room, team: team, person: person, now: now, store: store)
+      } else {
+        bar(room, now: now)
+        home(room, now: now)
       }
     }
   }
 
-  private func bar(_ room: ControlRoom, now: Date) -> some View {
+  private func home(_ room: ControlRoom, now: Date) -> some View {
+    HStack(alignment: .top, spacing: 0) {
+      ScrollView { WaitingColumn(room: room, now: now, store: store).padding(22) }
+        .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never).frame(width: Self.column + 22)
+      if room.readAt != nil {
+        ChartView(room: room, now: now, store: store).overlay(alignment: .bottom) { if room.teams.isEmpty { noTeams(room) } }
+      } else {
+        Color.clear
+      }
+    }
+  }
+
+  private func bar(_ room: ControlRoom, _ team: ControlRoom.Team? = nil, now: Date) -> some View {
     HStack(spacing: 10) {
       Image(nsImage: HuddleMark.image(size: 24)).accessibilityHidden(true)
-      Text("ห้องควบคุม").font(.system(size: 15, weight: .bold))
+      if let team {
+        Button { store.goHome() } label: {
+          Label("ห้องควบคุม", systemImage: "chevron.left").labelStyle(BackStyle()).foregroundStyle(Night.quiet)
+        }
+        .buttonStyle(PressStyle()).keyboardShortcut(.cancelAction).help("กลับไปห้องควบคุม (Esc)").accessibilityLabel("กลับไปห้องควบคุม")
+        Text(team.label).font(.system(size: 15, weight: .bold)).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+      } else {
+        Text("ห้องควบคุม").font(.system(size: 15, weight: .bold))
+      }
       Spacer()
       Circle().fill(room.trouble == nil ? Night.text : Night.trouble).frame(width: 8, height: 8).accessibilityHidden(true)
       Text(room.host.isEmpty ? "ยังไม่พร้อม" : room.host).fontWeight(.semibold)
@@ -61,7 +79,7 @@ struct ControlRoomView: View {
       case .unreadable: "อ่านทีมไม่ได้"
       }
     }
-    if room.trouble != nil { return "ข้อมูลเมื่อ \(clock(readAt))" }
+    if room.trouble != nil { return "ข้อมูล" + RoomTime(room, now: now).on(readAt) }
     let seconds = Int(now.timeIntervalSince(readAt))
     return seconds < 15 ? "อัปเดตเมื่อครู่" : "อัปเดต \(seconds) วินาทีก่อน"
   }
@@ -72,6 +90,16 @@ struct ControlRoomView: View {
       Text("โฟลเดอร์ที่มีไฟล์สมาชิกใน .claude/agents จะขึ้นที่นี่เอง").foregroundStyle(Night.quiet)
     }
     .padding(.bottom, 60)
+  }
+}
+
+private struct BackStyle: LabelStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 5) {
+      configuration.icon.font(.system(size: 12, weight: .semibold))
+      configuration.title
+    }
+    .padding(.vertical, 8).padding(.trailing, 4)
   }
 }
 
@@ -121,7 +149,6 @@ struct RoomNews {
   let broken: [Broken]
   /// A turn can end with a question in plain text, and Claude reports that as resting.
   let ended: [Entry]
-  let headline: String
 
   init(_ room: ControlRoom) {
     let teams = [room.center] + room.teams
@@ -136,14 +163,13 @@ struct RoomNews {
       guard [.idle, .done, .failed].contains(entry.session.state), let at = entry.movedAt, let readAt = room.readAt else { return false }
       return readAt.timeIntervalSince(at) < 3600
     }.sorted { moved($0) > moved($1) }
+  }
+
+  func headline(_ time: RoomTime) -> String {
     // Not "nothing waits" while somebody may have asked in plain text a moment before.
     let mayHaveAsked = ended.isEmpty ? nil : "ไม่มีคำขอค้างอยู่"
-    headline =
-      if let readAt = room.readAt, room.trouble != nil {
-        "ตอน \(clock(readAt)) " + (waiting.isEmpty ? mayHaveAsked ?? "ไม่มีเรื่องรออยู่" : "มี \(waiting.count) เรื่องรออยู่")
-      } else {
-        waiting.isEmpty ? mayHaveAsked ?? "ไม่มีอะไรรอคุณ" : "\(waiting.count) เรื่องรอคุณ"
-      }
+    if time.isPast { return time.on(time.shownAt) + " " + (waiting.isEmpty ? mayHaveAsked ?? "ไม่มีเรื่องรออยู่" : "มี \(waiting.count) เรื่องรออยู่") }
+    return waiting.isEmpty ? mayHaveAsked ?? "ไม่มีอะไรรอคุณ" : "\(waiting.count) เรื่องรอคุณ"
   }
 }
 
@@ -153,13 +179,14 @@ private struct WaitingColumn: View {
   let store: HuddleStore
 
   private var isPast: Bool { room.trouble != nil }
+  private var time: RoomTime { RoomTime(room, now: now) }
 
   var body: some View {
     let news = RoomNews(room)
     VStack(alignment: .leading, spacing: 14) {
       if isPast { Unsure(room: room, now: now) }
       if room.readAt != nil {
-        Text(news.headline).font(.system(size: isPast ? 15 : 27, weight: isPast ? .semibold : .bold))
+        Text(news.headline(time)).font(.system(size: isPast ? 15 : 27, weight: isPast ? .semibold : .bold))
           .foregroundStyle(isPast ? Night.quiet : news.waiting.isEmpty ? Night.text : Night.alertText).accessibilityAddTraits(.isHeader)
         ForEach(news.waiting, id: \.session.id) {
           WaitingCard(session: $0.session, team: $0.team, wait: $0.wait, room: room, now: now, store: store)
@@ -173,16 +200,17 @@ private struct WaitingColumn: View {
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  /// In the past a time of the day, because an age would go on growing.
-  private func when(_ date: Date) -> String { isPast ? "เมื่อ \(clock(date))" : "\(span(from: date, to: now))ก่อน" }
-
   private func brokenWork(_ broken: [RoomNews.Broken]) -> some View {
     card(isPast ? "ตอนนั้นพัง \(broken.count) งาน" : "พัง \(broken.count) งาน", note: "เริ่มแล้วไม่จบ หรือจบด้วยข้อผิดพลาด") {
       ForEach(broken.prefix(6), id: \.work.id) { entry in
         let member = entry.work.member
-        row(
-          PersonMark(name: member.id, picture: member.picture, color: member.color, look: .broken, isPast: isPast, size: 28),
-          member.task ?? "ไม่มีชื่องาน", "\(member.name) · \(entry.team.label) · \(when(entry.work.at))")
+        let (title, detail) = (member.task?.showingHiddenInProse ?? "ไม่มีชื่องาน", "\(member.name) · \(entry.team.label) · \(time.ago(entry.work.at))")
+        Button { store.show(entry.team.id, entry.work.isHelper ? .helper(entry.work.id) : .member(member.id)) } label: {
+          PersonRow(
+            mark: PersonMark(name: member.id, picture: member.picture, color: member.color, look: .broken, isPast: isPast, size: 28),
+            title: title, detail: detail)
+        }
+        .buttonStyle(PressStyle()).accessibilityLabel(title).accessibilityValue(detail)
       }
       if broken.count > 6 { Text("และอีก \(broken.count - 6) งาน").font(.system(size: 12.5)).foregroundStyle(Night.quiet) }
     }
@@ -192,9 +220,9 @@ private struct WaitingColumn: View {
     card(isPast ? "ตอนนั้นจบรอบแล้ว" : "จบรอบแล้ว", note: "อาจมีคำถามทิ้งไว้ในข้อความ") {
       ForEach(ended, id: \.session.id) { entry in
         HStack(spacing: 10) {
-          row(
-            PersonMark(name: entry.team.sign, picture: entry.team.headPicture, look: PersonLook(head: entry.session), isPast: isPast, size: 28),
-            entry.session.title.showingHiddenInProse, entry.team.who(entry.session) + (entry.movedAt.map { " · " + when($0) } ?? ""))
+          PersonRow(
+            mark: PersonMark(name: entry.team.sign, picture: entry.team.headPicture, look: PersonLook(head: entry.session), isPast: isPast, size: 28),
+            title: entry.session.title.showingHiddenInProse, detail: entry.team.who(entry.session) + (entry.movedAt.map { " · " + time.ago($0) } ?? ""))
           Spacer(minLength: 0)
           if entry.session.canOpen, !isPast {
             Button("เปิด") { store.open(entry.session) }.buttonStyle(PressStyle(look: .outline)).font(.system(size: 13, weight: .medium))
@@ -213,21 +241,10 @@ private struct WaitingColumn: View {
     }
     .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Night.card, in: .rect(cornerRadius: 18))
   }
-
-  private func row(_ mark: PersonMark, _ title: String, _ detail: String) -> some View {
-    HStack(spacing: 10) {
-      mark
-      VStack(alignment: .leading, spacing: 0) {
-        Text(title).lineLimit(1)
-        Text(detail).font(.system(size: 12.5)).foregroundStyle(Night.quiet).lineLimit(1)
-      }
-    }
-    .help("\(title)\n\(detail)")
-  }
 }
 
 /// It must not look like "nothing waits" when nobody knows.
-private struct Unsure: View {
+struct Unsure: View {
   let room: ControlRoom
   let now: Date
 
@@ -265,11 +282,11 @@ private struct Unsure: View {
       let hint = room.trouble == .unreadable ? " ตรวจว่า root ใน config.json เป็นโฟลเดอร์ที่มีอยู่จริงบนเครื่องนั้น" : ""
       return "\(what) และยังไม่เคยอ่านได้ กำลังลองใหม่\(hint)"
     }
-    return "\(what) เห็นครั้งสุดท้าย \(clock(readAt)) (\(span(from: readAt, to: now))ก่อน) กำลังลองใหม่"
+    return "\(what) เห็นครั้งสุดท้าย \(RoomTime(room, now: now).at(readAt)) (\(span(from: readAt, to: now))ก่อน) กำลังลองใหม่"
   }
 }
 
-private struct WaitingCard: View {
+struct WaitingCard: View {
   let session: Session
   let team: ControlRoom.Team
   let wait: ControlRoom.Wait?
@@ -316,7 +333,7 @@ private struct WaitingCard: View {
   }
 
   private func age(of wait: ControlRoom.Wait) -> String {
-    if isPast { return (wait.isExact ? "ตั้งแต่ " : "ก่อน ") + clock(wait.since) }
+    if isPast { return (wait.isExact ? "ตั้งแต่ " : "ก่อน ") + RoomTime(room, now: now).at(wait.since) }
     return (wait.isExact ? "รอมา " : "รอมาอย่างน้อย ") + span(from: wait.since, to: now)
   }
 
@@ -325,14 +342,21 @@ private struct WaitingCard: View {
   }
 }
 
+extension ControlRoom {
+  func team(_ id: String) -> Team? { ([center] + teams).first { $0.id == id } }
+  func session(_ id: SessionID) -> Session? { ([center] + teams).lazy.flatMap(\.sessions).first { $0.id == id } }
+}
+
 extension ControlRoom.Team {
   var headLabel: String { (headName ?? "หัวหน้า").showingHiddenInProse }
   var label: String { name.showingHiddenInProse }
+  /// What its head goes by. The centre is no team, so there its own name says more than the word for a head.
+  var leader: String { id == "." ? headName?.showingHiddenInProse ?? label : headLabel }
   /// What the constellation of its head is drawn from.
   var sign: String { id + " " + (headName ?? "") }
   /// Whose session that is. One in a folder below the team is not the head's.
   func who(_ session: Session) -> String {
-    if session.projectRoot == head?.projectRoot { return id == "." ? headName?.showingHiddenInProse ?? label : "\(headLabel) · \(label)" }
+    if session.projectRoot == head?.projectRoot { return id == "." ? leader : "\(headLabel) · \(label)" }
     return "\((session.projectRoot as NSString).lastPathComponent.showingHiddenInProse) · \(label)"
   }
 
@@ -353,7 +377,7 @@ extension ControlRoom.Team {
     }
     func group(_ name: String, _ looks: [PersonLook]) -> [String] { looks.isEmpty ? [] : [name + counts(looks).joined(separator: " ")] }
     let others = otherSessions.map { PersonLook(head: $0) }
-    let rest = counts(members.indices.filter { !drawn.contains($0) }.map { members[$0].look }) + group("ผู้ช่วย ", helpers.map { PersonLook($0) })
+    let rest = counts(members.indices.filter { !drawn.contains($0) }.map { members[$0].look }) + group("ผู้ช่วย ", helpers.map { PersonLook($0.state) })
     // The end is what gets lost when there is no room.
     return others.contains(.waiting) ? group("ห้องอื่น ", others) + rest : rest + group("ห้องอื่น ", others)
   }
@@ -367,10 +391,8 @@ private struct ChartView: View {
   let store: HuddleStore
 
   private var isPast: Bool { room.trouble != nil }
-  /// Nothing goes on in what is past, so no age in it grows.
-  private var shownAt: Date { isPast ? room.readAt ?? now : now }
-  /// Before every word about somebody that may no longer be true.
-  private var then: String { isPast ? "ตอนนั้น" : "" }
+  private var time: RoomTime { RoomTime(room, now: now) }
+  private var then: String { time.then }
 
   private func chart(in size: CGSize) -> StarChart {
     StarChart(room.teams.map { $0.members.map(\.look.weight) }, heads: room.teams.map(\.weight), in: size)
@@ -387,10 +409,11 @@ private struct ChartView: View {
             ForEach(place.members, id: \.member) { star in
               let member = team.members[star.member]
               person(
-                member.name, seed: member.id, picture: member.picture, color: member.color, look: member.look,
-                words: member.words(at: shownAt), size: chart.memberSize, at: star.at
-              )
-              .help((isPast ? "ตอน \(clock(shownAt)): " : "") + member.help(at: shownAt))
+                member.name,
+                PersonMark(
+                  name: member.id, picture: member.picture, color: member.color, look: member.look, isPast: isPast, size: chart.memberSize),
+                words: member.words(at: time.shownAt), help: member.help(time), at: star.at
+              ) { store.show(team.id, .member(member.id)) }
             }
             head(team, size: chart.headSize, at: place.head)
             let rest = team.uncounted(drawn: place.members.map(\.member))
@@ -413,58 +436,44 @@ private struct ChartView: View {
   }
 
   private func draw(_ chart: StarChart, in context: GraphicsContext) {
-    func link(_ from: CGPoint, _ to: CGPoint, lit: Bool) {
-      var line = Path()
-      line.move(to: from)
-      line.addLine(to: to)
-      let color = isPast ? Color.white.opacity(0.12) : lit ? Color(nsColor: NSColor(hex: 0xBEE1FF)).opacity(0.65) : .white.opacity(0.17)
-      context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: lit && !isPast ? 2 : 1.3, dash: isPast ? [4, 6] : []))
-    }
     for place in chart.teams {
       let team = room.teams[place.index]
-      link(chart.center, place.head, lit: PersonLook(head: team.head).isBright)
-      for star in place.members { link(place.head, star.at, lit: team.members[star.member].look.isBright) }
+      context.link(chart.center, place.head, isLit: PersonLook(head: team.head).isBright, isPast: isPast)
+      for star in place.members { context.link(place.head, star.at, isLit: team.members[star.member].look.isBright, isPast: isPast) }
     }
-  }
-
-  private func headName(_ team: ControlRoom.Team) -> String {
-    team.id == "." ? team.headName?.showingHiddenInProse ?? team.label : team.headLabel
   }
 
   private func headHelp(_ team: ControlRoom.Team) -> String {
     let session = team.head.map { "ห้อง: \($0.title.showingHiddenInProse)" } ?? "\(then)ไม่มีห้องเปิดอยู่ในโฟลเดอร์นี้"
-    return "\(headName(team)) · \(team.label)\n\(session)" + (canOpen(team) ? "\nคลิกเพื่อเปิดใน Claude" : "")
+    return "\(team.leader) · \(team.label)\n\(session)"
   }
 
-  private func canOpen(_ team: ControlRoom.Team) -> Bool { !isPast && team.head?.canOpen == true }
-
-  @ViewBuilder private func head(_ team: ControlRoom.Team, size: CGFloat, at point: CGPoint) -> some View {
+  private func head(_ team: ControlRoom.Team, size: CGFloat, at point: CGPoint) -> some View {
     let look = PersonLook(head: team.head)
-    let view = person(headName(team), seed: team.sign, picture: team.headPicture, look: look, words: look.word, size: size, at: point)
-      .help(headHelp(team))
-    if canOpen(team), let session = team.head {
-      view.onTapGesture { store.open(session) }.accessibilityAddTraits(.isButton).accessibilityAction { store.open(session) }
-    } else {
-      view
-    }
+    return person(
+      team.leader, PersonMark(name: team.sign, picture: team.headPicture, look: look, isPast: isPast, size: size), words: look.word,
+      help: headHelp(team), at: point
+    ) { store.show(team.id) }
   }
 
   private func person(
-    _ name: String, seed: String, picture: ControlRoom.Portrait?, color: String? = nil, look: PersonLook, words: String, size: CGFloat, at point: CGPoint
+    _ name: String, _ mark: PersonMark, words: String, help: String, at point: CGPoint, _ go: @escaping () -> Void
   ) -> some View {
-    VStack(spacing: StarChart.gap) {
-      PersonMark(name: seed, picture: picture, color: color, look: look, isPast: isPast, size: size)
-      VStack(spacing: 0) {
-        Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(look.isDim || isPast ? Night.quiet : Night.text)
-        Text(then + words).font(.system(size: 12.5, weight: look == .waiting || look == .broken ? .bold : .regular))
-          .foregroundStyle(isPast ? Night.quiet : look == .waiting ? Night.alertText : look == .broken ? Night.trouble : Night.quiet)
+    let look = mark.look
+    return Button(action: go) {
+      VStack(spacing: StarChart.gap) {
+        mark
+        VStack(spacing: 0) {
+          Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(look.isDim || isPast ? Night.quiet : Night.text)
+          Text(then + words).font(.system(size: 12.5, weight: look == .waiting || look == .broken ? .bold : .regular))
+            .foregroundStyle(look.ink(isPast: isPast))
+        }
+        .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 5)
+        .background(Night.bar.opacity(0.86), in: .rect(cornerRadius: 6))
+        .frame(width: StarChart.label.width, height: StarChart.label.height, alignment: .top)
       }
-      .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 5)
-      .background(Night.bar.opacity(0.86), in: .rect(cornerRadius: 6))
-      .frame(width: StarChart.label.width, height: StarChart.label.height, alignment: .top)
     }
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .ignore).accessibilityLabel("\(name) \(then)\(words)")
+    .buttonStyle(PressStyle()).help(help + "\nคลิกเพื่อดูทีม").accessibilityLabel("\(name) \(then)\(words)")
     .position(x: point.x, y: point.y + (StarChart.gap + StarChart.label.height) / 2)
   }
 
@@ -477,8 +486,12 @@ private struct ChartView: View {
 
   private func teamLabel(_ team: ControlRoom.Team, _ rest: [String]) -> some View {
     VStack(spacing: 0) {
-      Text(team.label).font(.system(size: 15, weight: .bold)).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.75)
-        .padding(.horizontal, 8).background(Night.bar.opacity(0.86), in: .rect(cornerRadius: 7)).help(team.label)
+      Button { store.show(team.id) } label: {
+        Text(team.label).font(.system(size: 15, weight: .bold)).foregroundStyle(Night.text)
+          .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.75)
+          .padding(.horizontal, 8).background(Night.bar.opacity(0.86), in: .rect(cornerRadius: 7))
+      }
+      .buttonStyle(PressStyle()).help("\(team.label)\nคลิกเพื่อดูทีม")
       if !rest.isEmpty { note(rest).lineLimit(2) }
     }
     .frame(width: StarChart.teamLabel.width, height: StarChart.teamLabel.height, alignment: .top)
@@ -495,29 +508,26 @@ private struct ChartView: View {
     }
   }
 
-  @ViewBuilder private func otherTeam(_ team: ControlRoom.Team) -> some View {
+  private func otherTeam(_ team: ControlRoom.Team) -> some View {
     let look = PersonLook(head: team.head)
     let rest = team.uncounted(drawn: [])
-    let view = HStack(spacing: 8) {
-      PersonMark(name: team.sign, picture: team.headPicture, look: look, isPast: isPast, size: 26)
-      VStack(alignment: .leading, spacing: 0) {
-        HStack(spacing: 6) {
-          Text(team.label).fontWeight(.semibold).truncationMode(.middle)
-          Text(then + look.word).font(.system(size: 12.5, weight: look == .waiting ? .bold : .regular))
-            .foregroundStyle(look == .waiting && !isPast ? Night.alertText : Night.quiet).fixedSize()
+    return Button { store.show(team.id) } label: {
+      HStack(spacing: 8) {
+        PersonMark(name: team.sign, picture: team.headPicture, look: look, isPast: isPast, size: 26)
+        VStack(alignment: .leading, spacing: 0) {
+          HStack(spacing: 6) {
+            Text(team.label).fontWeight(.semibold).foregroundStyle(Night.text).truncationMode(.middle)
+            Text(then + look.word).font(.system(size: 12.5, weight: look == .waiting ? .bold : .regular))
+              .foregroundStyle(look == .waiting && !isPast ? Night.alertText : Night.quiet).fixedSize()
+          }
+          Text(rest.isEmpty ? "ไม่มีสมาชิก" : then + rest.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Night.quiet)
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
-        Text(rest.isEmpty ? "ไม่มีสมาชิก" : then + rest.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Night.quiet)
-          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        .lineLimit(1)
+        Spacer(minLength: 0)
       }
-      .lineLimit(1)
-      Spacer(minLength: 0)
+      .padding(.vertical, 6).padding(.horizontal, 11).background(Night.card, in: .rect(cornerRadius: 14))
     }
-    .padding(.vertical, 6).padding(.horizontal, 11).background(Night.card, in: .rect(cornerRadius: 14)).contentShape(Rectangle())
-    .help(([headHelp(team)] + rest).joined(separator: "\n")).accessibilityElement(children: .combine)
-    if canOpen(team), let session = team.head {
-      view.onTapGesture { store.open(session) }.accessibilityAddTraits(.isButton).accessibilityAction { store.open(session) }
-    } else {
-      view
-    }
+    .buttonStyle(PressStyle()).help(([headHelp(team)] + rest + ["คลิกเพื่อดูทีม"]).joined(separator: "\n"))
   }
 }

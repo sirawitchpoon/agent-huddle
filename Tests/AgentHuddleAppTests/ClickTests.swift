@@ -484,6 +484,64 @@ struct ClickTests {
 
 // MARK: Support
 
+extension NSWindow {
+  func click(at point: CGPoint, count: Int = 1) {
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = NSEvent.mouseEvent(
+        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)
+      sendEvent(event!)
+    }
+  }
+
+  /// Finds the button, or another control, by the label a screen reader would read out.
+  func centre(of label: String, role: NSAccessibility.Role? = .button) throws -> CGPoint {
+    var seen: [String] = []
+    func search(_ element: AnyObject) -> CGRect? {
+      let names = [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 ?? nil }
+      if role == nil || element.accessibilityRole?() == role {
+        seen += names
+        if names.contains(where: { $0 == label || $0.hasPrefix(label + ",") }) { return element.accessibilityFrame?() }
+      }
+      for child in (element.accessibilityChildren?() ?? nil) ?? [] {
+        if let hit = search(child as AnyObject) { return hit }
+      }
+      return nil
+    }
+    guard let frame = search(contentView!) else { throw Screen.NotFound(label: label, seen: seen) }
+    return convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
+  }
+
+  /// What a screen reader does to the button of that name.
+  func press(_ label: String) throws -> Bool {
+    func search(_ element: AnyObject) -> AnyObject? {
+      if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
+      return ((element.accessibilityChildren?() ?? nil) ?? []).lazy.compactMap { search($0 as AnyObject) }.first
+    }
+    guard let button = search(contentView!) else { throw Screen.NotFound(label: label, seen: []) }
+    return button.accessibilityPerformPress?() ?? false
+  }
+
+  /// What shows when the pointer rests on something.
+  func hints() -> [String] {
+    func hints(_ element: AnyObject) -> [String] {
+      [element.accessibilityHelp?()].compactMap { $0 ?? nil } + ((element.accessibilityChildren?() ?? nil) ?? []).flatMap { hints($0 as AnyObject) }
+    }
+    return hints(contentView!)
+  }
+
+  /// Everything a screen reader would read out.
+  func words() -> [String] {
+    func words(_ element: AnyObject) -> [String] {
+      // Plain text is a value and not a label. It has to be asked for by name, because AppKit has two methods of that name.
+      let value = (element as? NSObject)?.value(forKey: "accessibilityValue") as? String
+      let own = [element.accessibilityLabel?(), element.accessibilityTitle?(), value].compactMap { $0 ?? nil }.filter { !$0.isEmpty }
+      return own + ((element.accessibilityChildren?() ?? nil) ?? []).flatMap { words($0 as AnyObject) }
+    }
+    return words(contentView!)
+  }
+}
+
 extension FloatingWindow {
   /// The tests run on the display somebody is working on: nothing to see, and real clicks go through.
   func keepOutOfTheWay() {
@@ -641,14 +699,7 @@ final class Screen {
 
   func click(_ label: String, role: NSAccessibility.Role = .button) throws { click(at: try centre(of: label, role: role)) }
 
-  func click(at point: CGPoint) {
-    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-      let event = NSEvent.mouseEvent(
-        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
-      window.sendEvent(event!)
-    }
-  }
+  func click(at point: CGPoint) { window.click(at: point) }
 
   /// Picks an entry of the menu that a right click brings up.
   func choose(_ title: String, fromMenuOf label: String) throws {
@@ -700,23 +751,7 @@ final class Screen {
 
   struct NotFound: Error { let label: String, seen: [String] }
 
-  /// Finds the button, or another control, by the label a screen reader would read out.
-  func centre(of label: String, role: NSAccessibility.Role? = .button) throws -> CGPoint {
-    var seen: [String] = []
-    func search(_ element: AnyObject) -> CGRect? {
-      let names = [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 ?? nil }
-      if role == nil || element.accessibilityRole?() == role {
-        seen += names
-        if names.contains(where: { $0 == label || $0.hasPrefix(label + ",") }) { return element.accessibilityFrame?() }
-      }
-      for child in (element.accessibilityChildren?() ?? nil) ?? [] {
-        if let hit = search(child as AnyObject) { return hit }
-      }
-      return nil
-    }
-    guard let frame = search(window.contentView!) else { throw NotFound(label: label, seen: seen) }
-    return window.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
-  }
+  func centre(of label: String, role: NSAccessibility.Role? = .button) throws -> CGPoint { try window.centre(of: label, role: role) }
 
   /// Innermost first.
   private static func scrollViews(_ view: NSView) -> [NSScrollView] {
