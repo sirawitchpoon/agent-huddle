@@ -77,6 +77,16 @@ final class StatusIcon: NSObject {
       item.representedObject = mode.rawValue
       item.state = store.mode == mode ? .on : .off
     }
+    if store.canChooseDisplay {
+      let displays = NSMenu()
+      for (lock, title) in store.displayChoices {
+        let item = displays.addItem(withTitle: title, action: #selector(pickDisplay), keyEquivalent: "")
+        item.target = self
+        item.representedObject = lock
+        item.state = store.displayLock?.id == lock?.id ? .on : .off
+      }
+      menu.addItem(withTitle: "แสดงที่จอ", action: nil, keyEquivalent: "").submenu = displays
+    }
     menu.addItem(.separator())
     let active = menu.addItem(
       withTitle: "แสดงเฉพาะห้องที่ทำงาน", action: #selector(toggleOnlyActive), keyEquivalent: "")
@@ -92,6 +102,8 @@ final class StatusIcon: NSObject {
   @objc private func pickMode(_ item: NSMenuItem) {
     if let raw = item.representedObject as? String, let mode = HuddleStore.Mode(rawValue: raw) { store.mode = mode }
   }
+
+  @objc private func pickDisplay(_ item: NSMenuItem) { store.displayLock = item.representedObject as? DisplayLock }
 
   @objc private func editLook() { store.editLook() }
   @objc private func toggleOnlyActive() { store.onlyActive.toggle() }

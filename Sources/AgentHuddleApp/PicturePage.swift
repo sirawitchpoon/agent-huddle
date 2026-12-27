@@ -301,6 +301,7 @@ struct SettingsPage: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("ตั้งค่า").font(.system(size: 14, weight: .semibold))
       Toggle("แสดงเฉพาะห้องที่ทำงานหรือรอคุณ", isOn: $store.onlyActive).toggleStyle(.checkbox)
+      DisplayPicker(store: store)
       Picker("รูป", selection: $target) { ForEach(Target.allCases) { Text($0.rawValue).tag($0) } }
         .pickerStyle(.segmented).labelsHidden()
       switch target {
