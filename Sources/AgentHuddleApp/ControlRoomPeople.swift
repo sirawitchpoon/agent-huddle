@@ -145,7 +145,8 @@ struct PersonMark: View {
   @ViewBuilder private var face: some View {
     if let picture, let artwork = PictureCache.cached(picture.url) ?? loaded {
       Image(nsImage: artwork.image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
-        .frame(width: size, height: size).clipShape(Circle())
+        // Inside the ring, which would get lost on light hair.
+        .frame(width: size * 0.85, height: size * 0.85).clipShape(Circle())
         .saturation(isPast ? 0.25 : 1).opacity(isDim ? 0.6 : 1)
     } else {
       Canvas { context, box in

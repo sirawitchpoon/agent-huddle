@@ -288,8 +288,23 @@ import Testing
     let read = try report([
       "team\tmap-docs", "team\tงาน", "team\tทีม", record("a", ago: 5, project: "-work-map-docs", cwd: "/work/map/docs"),
       record("b", ago: 5, project: "-work----", cwd: "/work/ทีม/docs"),
+      // Opened in a worktree, and gone from there into the folder itself.
+      record("c", ago: 5, project: "-work------claude-worktrees-x", cwd: "/work/ทีม/docs"),
     ])
-    #expect(read.folders.map { $0.records.map(\.id) } == [["a"], [], [], ["b"]])
+    #expect(read.folders.map { $0.records.map(\.id) } == [["a"], [], [], ["c", "b"]])
+  }
+
+  /// The head was opened in the root, in a folder that is no team, in a team and in a worktree of it, and has gone into
+  /// another folder below before it gave the work away.
+  @Test func workStaysWithTheFolderItsSessionWasOpenedIn() throws {
+    let read = try report([
+      "team\tmap/deep", record("root", ago: 5, project: "-work", cwd: "/work/map"),
+      record("mapped", ago: 5, project: "-work-map", cwd: "/work/map/deep/er"), record("deep", ago: 5, project: "-work-map-deep", cwd: "/work/map/deep/er"),
+      record("tree", ago: 5, project: "-work-map--claude-worktrees-x", cwd: "/work/map/.claude/worktrees/x/deep"),
+      record("part", ago: 5, project: "-work-map-de", cwd: "/work/map/deep"),
+    ])
+    #expect(read.center.records.map(\.id) == ["root"])
+    #expect(read.folders.map { $0.records.map(\.id) } == [["tree", "mapped"], ["part", "deep"]])
   }
 
   /// The centre has no members of its own, but its sessions have helpers too.
@@ -341,6 +356,16 @@ import Testing
     #expect(AgentEntry.parseList(Data(list.utf8))?.count == 2)
   }
 
+  /// The question of a job was answered where the session was opened again, and the row of the job stays behind.
+  @Test func aSessionThatIsOpenCountsBeforeItsOldJob() throws {
+    let job = #"{"sessionId":"h1","kind":"background","id":"j","state":"blocked","cwd":"/work/map"}"#
+    let live = #"{"sessionId":"h1","pid":7,"status":"busy","cwd":"/work/map"}"#
+    for list in ["[\(job),\(live)]", "[\(live),\(job)]"] {
+      let team = try room([], agents: list).teams[0]
+      #expect(team.head?.state == .working && team.waits.isEmpty)
+    }
+  }
+
   /// Claude lists the newest last, and jobs that have ended stay in the list for good.
   @Test func aLongListKeepsWhoeverIsOpen() throws {
     let old = (0..<230).map { #"{"sessionId":"j\#($0)","kind":"background","id":"j\#($0)","state":"done","cwd":"/work/map"}"# }
@@ -361,6 +386,17 @@ import Testing
     #expect(try room(said, agents: "[\(job)]", later: 3600).teams[0].sessions.isEmpty)
   }
 
+  /// Claude stops the process of a background session that waits for long, and none is left after a restart. The second one
+  /// was started without a word, so it has written nothing.
+  @Test(arguments: [60.0, 3700.0, 777_600.0]) func aJobThatWaitsIsNeverForgotten(silent: TimeInterval) throws {
+    let jobs = #"[{"sessionId":"j","kind":"background","id":"j","state":"blocked","cwd":"/work/map"},"#
+      + #"{"sessionId":"k","kind":"background","id":"k","state":"blocked","cwd":"/work"}]"#
+    let said = ["session\t\(Int(now.timeIntervalSince1970 - silent))\t-\tj"]
+    let found = try room(said, agents: jobs)
+    #expect(found.teams[0].sessions.map(\.id.raw) == ["j"] && found.teams[0].waits.count == 1)
+    #expect(found.center.sessions.map(\.id.raw) == ["k"] && found.center.waits.count == 1)
+  }
+
   /// The turn is over, and nobody has said whether the job is.
   @Test func aBackgroundHeadBetweenTurnsRests() throws {
     let list = #"[{"sessionId":"h1","kind":"background","id":"j","pid":7,"status":"idle","state":"working","cwd":"/work/map"}]"#
@@ -375,6 +411,44 @@ import Testing
     #expect(try room([], agents: waits, later: 60, memory: &memory).teams[0].waits == [id: .init(since: now, isExact: false)])
     #expect(try room([], later: 120, memory: &memory).teams[0].waits.isEmpty)
     #expect(try room([], agents: waits, later: 180, memory: &memory).teams[0].waits == [id: .init(since: now.addingTimeInterval(180))])
+  }
+
+  /// This Mac slept, or the computer was away, and nobody saw the wait begin.
+  @Test func aWaitThatBeganUnseenIsAtLeastThatLong() throws {
+    var memory = RoomMemory()
+    let waits = #"[{"sessionId":"h1","status":"waiting","cwd":"/work/map"}]"#, id = SessionID(raw: "h1")
+    _ = try room([], memory: &memory)
+    let night = 8 * 3600.0
+    #expect(try room([], agents: waits, later: night, memory: &memory).teams[0].waits == [id: .init(since: now.addingTimeInterval(night), isExact: false)])
+  }
+
+  /// The clock of this Mac was set back, so nobody knows how long the gap was.
+  @Test func aClockThatWasSetBackProvesNothing() throws {
+    var memory = RoomMemory()
+    let waits = #"[{"sessionId":"h1","status":"waiting","cwd":"/work/map"}]"#
+    _ = try room([], memory: &memory)
+    #expect(try room([], agents: waits, later: -60, memory: &memory).teams[0].waits.values.map(\.isExact) == [false])
+  }
+
+  /// It waited before the gap too. When it has written something since, the owner answered and this is another question.
+  @Test func aWaitGoesOnAcrossAGapOnlyWhenNothingHappened() throws {
+    let waits = #"[{"sessionId":"h1","status":"waiting","cwd":"/work/map"}]"#, id = SessionID(raw: "h1")
+    func after(_ later: TimeInterval, said: TimeInterval, _ work: [String] = []) throws -> ControlRoom.Wait? {
+      var memory = RoomMemory()
+      _ = try room([], memory: &memory)
+      _ = try room([], agents: waits, later: 30, memory: &memory)
+      let said = "session\t\(Int(now.timeIntervalSince1970 + said))\t-\th1"
+      return try room([said] + work, agents: waits, later: later, memory: &memory).teams[0].waits[id]
+    }
+    let first = ControlRoom.Wait(since: now.addingTimeInterval(30))
+    #expect(try after(7200, said: 20) == first)
+    #expect(try after(7200, said: 60) == .init(since: now.addingTimeInterval(7200), isExact: false))
+    // A member was answered and asks again. The head has written nothing.
+    #expect(try after(7200, said: 20, [record("a", ago: -7000)]) == .init(since: now.addingTimeInterval(7200), isExact: false))
+    // The second reply took longer, so the same row seems to be a little newer.
+    #expect(try after(7200, said: 34) == first)
+    // A head can write something while a member asks.
+    #expect(try after(60, said: 50) == first)
   }
 
   @Test func membersComeFromTheirFiles() throws {

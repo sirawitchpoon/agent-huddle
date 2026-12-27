@@ -190,18 +190,27 @@ public struct TeamReport: Sendable, Equatable {
       }, as: UTF8.self)
     }
 
+    /// The folder around `cwd`, or `cwd` itself, that has its history in `project`.
+    private static func folder(of project: String, around cwd: String) -> String? {
+      let path = cwd.precomposedStringWithCanonicalMapping.utf16
+      guard key(cwd).hasPrefix(project), let end = path.index(path.startIndex, offsetBy: project.utf16.count, limitedBy: path.endIndex),
+        end == path.endIndex || path[end] == UInt16(UInt8(ascii: "/"))
+      else { return nil }
+      return String(path[..<end])
+    }
+
     /// The place of a team, `.some(nil)` for the centre, or nil for what lies outside of the root.
     func of(project: String, cwd: String) -> Int?? {
+      func isInside(_ place: String) -> Bool { place == root || place.hasPrefix(root + "/") }
+      // Not moved, so the folder the session was opened in says it best. It can have gone into another one below since.
+      // Two teams whose names differ only in signs that Claude turns into dashes have one folder for both.
+      if let opened = Self.folder(of: project, around: cwd), isInside(opened) { return .some(deepest(paths, around: opened)) }
       let place = projectRoot(of: cwd)
-      let isInside = place == root || place.hasPrefix(root + "/")
       let around = deepest(paths, around: place)
-      // Not moved, so where the session ran says it best. Two teams whose names differ only in signs that Claude turns
-      // into dashes have one folder for both.
-      if isInside, Self.key(cwd) == project { return .some(around) }
       // Moved, and the folder has the new name while the rows still have the old one.
       let named = keys.indices.filter { project == keys[$0] || project.hasPrefix(keys[$0] + "--claude-worktrees-") }
       if let first = named.first { return .some(named.contains { $0 == around } ? around : first) }
-      return isInside ? .some(around) : project == rootKey ? .some(nil) : nil
+      return isInside(place) ? .some(around) : project == rootKey ? .some(nil) : nil
     }
   }
 

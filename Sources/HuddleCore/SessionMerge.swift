@@ -56,15 +56,17 @@ public struct AgentEntry: Sendable, Equatable {
   }
 
   /// The same session can be open twice, or once more after its background job has ended, and then Claude lists it twice.
-  /// The row that needs the owner most is the one that counts. When there are too many, those that rest go first, and of
+  /// One with a process counts before one without, which can be left over from the job, and then the row that needs the
+  /// owner most. When there are too many, those that rest go first, and of
   /// them the oldest, which Claude lists first.
   private static func oneForEach(_ entries: [AgentEntry]) -> [AgentEntry] {
     func weight(_ entry: AgentEntry) -> Int {
       if case .waiting = HuddleCore.state(of: entry) { return 3 }
       return entry.isActive ? 2 : entry.hasProcess ? 1 : 0
     }
+    func rank(_ entry: AgentEntry) -> (Int, Int) { (entry.hasProcess ? 1 : 0, weight(entry)) }
     var best: [SessionID: Int] = [:]
-    for (index, entry) in entries.enumerated() where best[entry.id].map({ weight(entry) >= weight(entries[$0]) }) ?? true {
+    for (index, entry) in entries.enumerated() where best[entry.id].map({ rank(entry) >= rank(entries[$0]) }) ?? true {
       best[entry.id] = index
     }
     let kept = best.values.sorted { (weight(entries[$0]), $0) > (weight(entries[$1]), $1) }.prefix(mostRemote)

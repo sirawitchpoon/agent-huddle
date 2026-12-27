@@ -191,6 +191,10 @@ public struct ControlRoom: Sendable, Equatable {
 /// How long one may write nothing before it counts as quiet, and how long what has ended is news.
 private let quietAfter: TimeInterval = 600
 private let newsFor: TimeInterval = 3600
+/// Two looks further apart than this have not seen everything between them. This Mac slept, or the computer was away.
+private let mostBetweenLooks: TimeInterval = 90
+/// How far our idea of the other clock can be off. It counts the time that the reply took.
+private let clockError: TimeInterval = 10
 /// The mark that work has ended can come a moment after its session is free again.
 private let settling: TimeInterval = 20
 
@@ -200,7 +204,8 @@ public struct RoomMemory: Sendable, Equatable {
   /// something else, until it moves again.
   var over: [String: String] = [:]
   var waits: [SessionID: ControlRoom.Wait] = [:]
-  var isFirst = true
+  /// When that look was. Nil before the first one.
+  var lookedAt: Date?
   public init() {}
 }
 
@@ -215,7 +220,8 @@ public func controlRoom(
   let listed = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
   let before = memory
   memory = RoomMemory()
-  memory.isFirst = false
+  memory.lookedAt = now
+  let isUnbroken = before.lookedAt.map { (0...mostBetweenLooks).contains(now.timeIntervalSince($0)) } ?? false
 
   /// Its session still waits for it, as far as the list goes.
   func isExpected(_ record: TeamReport.Record) -> Bool {
@@ -247,6 +253,7 @@ public func controlRoom(
   }
 
   let paths = report.folders.map { report.root + "/" + $0.path }
+  let worked = Dictionary(records.map { ($0.session, $0.movedAt) }, uniquingKeysWith: max)
   // The deepest folder around it, or the centre for one that is in no team. A session in a worktree of a team belongs to
   // the team.
   var rooms: [Int?: [Session]] = [:]
@@ -255,13 +262,20 @@ public func controlRoom(
     guard let agent = listed[session.id] else { continue }
     let place = projectRoot(of: agent.cwd)
     guard place == report.root || place.hasPrefix(report.root + "/") else { continue }
-    // Background sessions that have ended stay in Claude's list for good.
-    if !agent.hasProcess, now.timeIntervalSince(report.movedAt[session.id] ?? .distantPast) > newsFor { continue }
+    let waits = if case .waiting = session.state { true } else { false }
+    let movedAt = report.movedAt[session.id] ?? .distantPast
+    // Background sessions that have ended stay in Claude's list for good. One that waits has not ended, though Claude
+    // stops its process after a while and it has none when its computer was started again.
+    if !agent.hasProcess, !waits, now.timeIntervalSince(movedAt) > newsFor { continue }
     let folder = deepest(paths, around: place)
     rooms[folder, default: []].append(session)
     if agent.hasProcess, place == folder.map({ paths[$0] }) ?? report.root { own.insert(session.id) }
-    if case .waiting = session.state {
-      memory.waits[session.id] = before.waits[session.id] ?? ControlRoom.Wait(since: now, isExact: !before.isFirst)
+    if waits {
+      // After a gap it is the same wait only when neither the session nor its work has moved on. The owner can have
+      // answered meanwhile, and this is the next question.
+      let last = max(movedAt, worked[session.id] ?? .distantPast)
+      let isSame = isUnbroken || before.lookedAt.map { last <= $0 + clockError } ?? false
+      memory.waits[session.id] = (isSame ? before.waits[session.id] : nil) ?? ControlRoom.Wait(since: now, isExact: isUnbroken)
     }
   }
 
