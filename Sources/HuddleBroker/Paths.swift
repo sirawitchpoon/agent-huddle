@@ -19,6 +19,8 @@ public struct Paths: Sendable {
   public var avatars: URL { support.appending(path: "avatars") }
   /// Pictures to choose from. The owner may put files here in Finder.
   public var library: URL { support.appending(path: "library") }
+  /// Pictures of the people in the teams, as `<name>.png`. The owner puts them here, and nothing else reads them.
+  public var people: URL { support.appending(path: "people") }
   public var config: URL { support.appending(path: "config.json") }
   /// Written by the usage mod.
   public var usage: URL { support.appending(path: "usage.json") }

@@ -15,6 +15,8 @@ final class FloatingWindow: NSPanel {
     // Glass casts its own shadow, and one around the clear edge would show as a box.
     hasShadow = false
     animationBehavior = .none
+    // Command-H and the closing control room hide the app, and requests have to stay in sight.
+    canHide = false
   }
 
   override var canBecomeKey: Bool { true }

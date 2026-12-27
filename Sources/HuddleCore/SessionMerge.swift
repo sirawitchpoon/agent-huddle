@@ -14,13 +14,17 @@ public struct AgentEntry: Sendable, Equatable {
   /// `working`, `blocked`, `done`, `failed` or `stopped`, for background sessions.
   public let state: String?
   public let waitingFor: String?
+  /// When its process started, by the clock of that computer.
+  public var startedAt: Date? = nil
+  /// False for a background session that Claude still lists although it has ended.
+  public var hasProcess = true
 
   /// The same session just after its prompt was answered, for a list that was read before the answer.
   public var resumed: AgentEntry {
     guard status == "waiting" || state == "blocked" else { return self }
     return AgentEntry(
       id: id, host: host, jobID: jobID, cwd: cwd, name: name, status: "busy", state: jobID == nil ? state : "working",
-      waitingFor: nil)
+      waitingFor: nil, startedAt: startedAt, hasProcess: hasProcess)
   }
 
   /// It works or waits for somebody.
@@ -33,9 +37,8 @@ public struct AgentEntry: Sendable, Equatable {
 
   /// Nil when the output is not a JSON array, which means the poll failed. An empty list is a real answer.
   public static func parseList(_ data: Data, host: String? = nil) -> [AgentEntry]? {
-    guard var rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
-    if host != nil { rows = Array(rows.prefix(mostRemote)) }
-    return rows.compactMap { $0 as? JSONObject }.compactMap { row in
+    guard let rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+    let entries = rows.compactMap { $0 as? JSONObject }.compactMap { row -> AgentEntry? in
       // Two computers can have the same process id.
       let process = (row["pid"] as? Int).map { "pid-\($0)" + (host.map { "@" + $0 } ?? "") }
       func text(_ key: String) -> String? {
@@ -45,8 +48,29 @@ public struct AgentEntry: Sendable, Equatable {
       return AgentEntry(
         id: SessionID(raw: id), host: host, jobID: text("kind") == "background" ? text("id") : nil,
         cwd: text("cwd") ?? "", name: text("name"), status: text("status"), state: text("state"),
-        waitingFor: text("waitingFor"))
+        waitingFor: text("waitingFor"),
+        startedAt: (row["startedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) },
+        hasProcess: row["pid"] != nil || row["status"] != nil)
     }
+    return host == nil ? entries : oneForEach(entries)
+  }
+
+  /// The same session can be open twice, or once more after its background job has ended, and then Claude lists it twice.
+  /// One with a process counts before one without, which can be left over from the job, and then the row that needs the
+  /// owner most. When there are too many, those that rest go first, and of
+  /// them the oldest, which Claude lists first.
+  private static func oneForEach(_ entries: [AgentEntry]) -> [AgentEntry] {
+    func weight(_ entry: AgentEntry) -> Int {
+      if case .waiting = HuddleCore.state(of: entry) { return 3 }
+      return entry.isActive ? 2 : entry.hasProcess ? 1 : 0
+    }
+    func rank(_ entry: AgentEntry) -> (Int, Int) { (entry.hasProcess ? 1 : 0, weight(entry)) }
+    var best: [SessionID: Int] = [:]
+    for (index, entry) in entries.enumerated() where best[entry.id].map({ rank(entry) >= rank(entries[$0]) }) ?? true {
+      best[entry.id] = index
+    }
+    let kept = best.values.sorted { (weight(entries[$0]), $0) > (weight(entries[$1]), $1) }.prefix(mostRemote)
+    return kept.sorted().map { entries[$0] }
   }
 }
 
@@ -133,6 +157,8 @@ private func state(of agent: AgentEntry) -> SessionState {
   switch (agent.status, agent.state) {
   case ("waiting", _): .waiting(agent.waitingFor ?? "input needed")
   case ("busy", _): .working
+  // The turn of a background session is over, although nobody has said that its job is.
+  case ("idle", "working"): .idle
   case (_, "working"): .working
   case (_, "blocked"): .waiting(agent.waitingFor ?? "input needed")
   case (_, "done"): .done

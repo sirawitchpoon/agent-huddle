@@ -31,6 +31,10 @@ final class HuddleStore {
   /// The owner closed the card under the strip; stays closed until a new request arrives.
   var stripCollapsed = false
   private(set) var barOpen = false
+  /// The window with the teams.
+  var roomOpen = false {
+    didSet { if roomOpen != oldValue { onChange?() } }
+  }
 
   var mode: Mode {
     didSet {
@@ -61,6 +65,7 @@ final class HuddleStore {
   var showsWindow: Bool { mode != .hidden || barOpen }
 
   @ObservationIgnored var onChange: (() -> Void)?
+  @ObservationIgnored var onShowRoom: (() -> Void)?
   @ObservationIgnored private let broker: any HuddleBroker
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
@@ -208,6 +213,17 @@ final class HuddleStore {
     Task {
       do { try await broker.setHost(name, on: on) } catch { say("บันทึกการตั้งค่าไม่ได้") }
     }
+  }
+
+  /// Opens the control room, or brings it to the front when it is open already.
+  func showRoom() {
+    setBarOpen(false)
+    roomOpen = true
+    onShowRoom?()
+  }
+
+  func setRoomVisible(_ visible: Bool) {
+    Task { await broker.setRoomOpen(visible) }
   }
 
   func open(_ session: Session) {

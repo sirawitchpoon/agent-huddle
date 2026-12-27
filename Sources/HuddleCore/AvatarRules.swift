@@ -126,9 +126,20 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
   public var gateLog: GateLogSettings?
   /// Other computers whose sessions are shown, by the names that ssh has for them.
   public var hosts: [String]
+  /// Set by hand, see `ControlRoomSettings`.
+  public var controlRoom: ControlRoomSettings?
+  /// There is something under that name, but nothing that can be used.
+  public private(set) var controlRoomIsUnusable = false
+  public private(set) var gateLogIsUnusable = false
+
+  package enum CodingKeys: String, CodingKey, CaseIterable {
+    case defaultPicture, byFolder, bySession, appName, appPicture, gateLog, hosts, controlRoom
+  }
+
   public init(
     defaultPicture: Picture? = nil, byFolder: [String: Picture] = [:], bySession: [String: Picture] = [:],
-    appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil, hosts: [String] = []
+    appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil, hosts: [String] = [],
+    controlRoom: ControlRoomSettings? = nil
   ) {
     self.defaultPicture = defaultPicture
     self.byFolder = byFolder
@@ -137,6 +148,7 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     self.appPicture = appPicture
     self.gateLog = gateLog
     self.hosts = hosts
+    self.controlRoom = controlRoom
   }
 
   /// Something in the list of hosts that cannot be one.
@@ -145,18 +157,22 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     init(from decoder: any Decoder) throws { name = try? decoder.singleValueContainer().decode(String.self) }
   }
 
-  /// Files from before there were pictures for sessions have no `bySession`, and older ones have no `hosts`. A host that
+  /// Files from before there were pictures for sessions have no `bySession`, older ones have no `hosts`, and one that the
+  /// owner made by hand may have nothing but the part that was needed. A host that
   /// cannot be used costs that host, not the whole file.
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     defaultPicture = try values.decodeIfPresent(Picture.self, forKey: .defaultPicture)
-    byFolder = try values.decode([String: Picture].self, forKey: .byFolder)
+    byFolder = try values.decodeIfPresent([String: Picture].self, forKey: .byFolder) ?? [:]
     bySession = try values.decodeIfPresent([String: Picture].self, forKey: .bySession) ?? [:]
     appName = try values.decodeIfPresent(String.self, forKey: .appName)
     appPicture = try values.decodeIfPresent(Picture.self, forKey: .appPicture)
-    gateLog = try values.decodeIfPresent(GateLogSettings.self, forKey: .gateLog)
+    gateLog = try? values.decode(GateLogSettings.self, forKey: .gateLog)
+    gateLogIsUnusable = gateLog == nil && values.contains(.gateLog)
     hosts = ((try? values.decode([HostEntry].self, forKey: .hosts)) ?? [])
       .compactMap(\.name).filter(isHostName).withoutRepeats
+    controlRoom = try? values.decode(ControlRoomSettings.self, forKey: .controlRoom)
+    controlRoomIsUnusable = controlRoom == nil && values.contains(.controlRoom)
   }
 }
 

@@ -38,6 +38,9 @@ struct PanelView: View {
         .buttonStyle(PressStyle())
       }
       Spacer(minLength: 0)
+      if store.snapshot.controlRoom != nil {
+        IconButton(symbol: "point.3.connected.trianglepath.dotted", label: "เปิดห้องควบคุม") { store.showRoom() }
+      }
       if store.mode == .hidden {
         IconButton(symbol: "macwindow.on.rectangle", label: "ลอยเป็นแผง") { store.mode = .panel }
       }

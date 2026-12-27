@@ -14,16 +14,24 @@ public struct UnusableHostName: Error {}
 /// Keeps imported pictures as `avatars/<sha256>.<ext>`, so moving the original does not break a row.
 struct AvatarStore {
   private(set) var config: AvatarConfig
+  /// There is a file, but it cannot be understood.
+  private(set) var isUnreadable: Bool
   private let paths: Paths
 
   init(paths: Paths) {
     self.paths = paths
-    config = Self.read(paths.config) ?? AvatarConfig()
+    let saved = Self.read(paths.config)
+    config = saved?.config ?? AvatarConfig()
+    isUnreadable = saved == nil && FileManager.default.fileExists(atPath: paths.config.path)
   }
 
-  /// Nil when there is no file, or none that can be understood.
-  private static func read(_ file: URL) -> AvatarConfig? {
-    (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(AvatarConfig.self, from: $0) }
+  /// The file as we use it and as it is. Nil when there is none, or none that can be understood. The two ways to read
+  /// JSON do not refuse the same mistakes, and only what both accept can be written again without a loss.
+  private static func read(_ file: URL) -> (config: AvatarConfig, object: JSONObject)? {
+    guard let data = try? Data(contentsOf: file), let object = parseObject(data), JSONSerialization.isValidJSONObject(object),
+      let config = try? JSONDecoder().decode(AvatarConfig.self, from: data)
+    else { return nil }
+    return (config, object)
   }
 
   /// What a session shows, and what that picture is set on. `desktopID` is the room of a session that Desktop knows.
@@ -94,15 +102,19 @@ struct AvatarStore {
     return AvatarConfig.Picture(file: file, crop: picture.crop, tile: picture.tile)
   }
 
-  /// Starts from the file as it is now, because the owner edits it by hand as well. One that cannot be understood is kept
-  /// under another name before a new one takes its place.
+  /// Starts from the file as it is now, because the owner edits it by hand as well. What only the owner writes goes back
+  /// as it was, also when it makes no sense to us. A file that cannot be understood at all is kept under another name
+  /// before a new one takes its place.
   private mutating func change(_ edit: (inout AvatarConfig) -> Void) throws {
     let saved = Self.read(paths.config)
-    var changed = saved ?? config
+    var changed = saved?.config ?? config
     edit(&changed)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    let data = try encoder.encode(changed)
+    var object = saved?.object ?? [:]
+    let ours = parseObject(try JSONEncoder().encode(changed)) ?? [:]
+    for key in AvatarConfig.CodingKeys.allCases where saved == nil || key != .controlRoom && key != .gateLog {
+      object[key.rawValue] = ours[key.rawValue]
+    }
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     try createPrivateFolder(paths.support)
     if saved == nil, FileManager.default.fileExists(atPath: paths.config.path) {
       let kept = "config-unreadable-\(Int(Date().timeIntervalSince1970 * 1000)).json"
@@ -110,6 +122,7 @@ struct AvatarStore {
     }
     try data.write(to: paths.config, options: .atomic)
     config = changed
+    isUnreadable = false
   }
 
   private func importImage(_ url: URL) throws -> String {

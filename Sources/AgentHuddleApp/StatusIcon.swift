@@ -68,8 +68,12 @@ final class StatusIcon: NSObject {
     }
   }
 
-  private func menu() -> NSMenu {
+  func menu() -> NSMenu {
     let menu = NSMenu()
+    if store.snapshot.controlRoom != nil {
+      menu.addItem(withTitle: "เปิดห้องควบคุม", action: #selector(openRoomChosen), keyEquivalent: "").target = self
+      menu.addItem(.separator())
+    }
     for (title, mode) in [("แผงลอย", HuddleStore.Mode.panel), ("แถบบน", .strip), ("อยู่บน menu bar", .hidden)] {
       let item = menu.addItem(withTitle: title, action: #selector(pickMode), keyEquivalent: "")
       item.target = self
@@ -106,6 +110,7 @@ final class StatusIcon: NSObject {
 
   @objc private func editLook() { store.editLook() }
   @objc private func toggleOnlyActive() { store.onlyActive.toggle() }
+  @objc private func openRoomChosen() { store.showRoom() }
   @objc private func quitChosen() { quit() }
   @objc private func moved() { onMove?() }
 }

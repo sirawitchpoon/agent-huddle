@@ -205,9 +205,9 @@ extension Sandbox {
     #expect(try sandbox.savedConfig == edited)
   }
 
-  /// A slip of the pen, such as a gate log without `asked`.
+  /// A slip of the pen, such as a missing comma.
   @Test func aFileThatCannotBeReadIsKeptAside() throws {
-    let broken = #"{"byFolder":{"/p":{"file":"a.png",\#(Self.stored)}},"gateLog":{"path":"~/gate.jsonl"}}"#
+    let broken = #"{"byFolder":{"/p":{"file":"a.png",\#(Self.stored)}} "hosts":[]}"#
     try broken.write(to: sandbox.paths.config, atomically: true, encoding: .utf8)
     var store = AvatarStore(paths: sandbox.paths)
     try store.set(Picture(url: try sandbox.picture()), for: .session(session))
