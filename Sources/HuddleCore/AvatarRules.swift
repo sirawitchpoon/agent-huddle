@@ -124,9 +124,11 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
   public var appPicture: Picture?
   /// Set by hand, see `GateLog`.
   public var gateLog: GateLogSettings?
+  /// Other computers whose sessions are shown, by the names that ssh has for them.
+  public var hosts: [String]
   public init(
     defaultPicture: Picture? = nil, byFolder: [String: Picture] = [:], bySession: [String: Picture] = [:],
-    appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil
+    appName: String? = nil, appPicture: Picture? = nil, gateLog: GateLogSettings? = nil, hosts: [String] = []
   ) {
     self.defaultPicture = defaultPicture
     self.byFolder = byFolder
@@ -134,9 +136,17 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     self.appName = appName
     self.appPicture = appPicture
     self.gateLog = gateLog
+    self.hosts = hosts
   }
 
-  /// Files from before there were pictures for sessions have no `bySession`.
+  /// Something in the list of hosts that cannot be one.
+  private struct HostEntry: Decodable {
+    let name: String?
+    init(from decoder: any Decoder) throws { name = try? decoder.singleValueContainer().decode(String.self) }
+  }
+
+  /// Files from before there were pictures for sessions have no `bySession`, and older ones have no `hosts`. A host that
+  /// cannot be used costs that host, not the whole file.
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     defaultPicture = try values.decodeIfPresent(Picture.self, forKey: .defaultPicture)
@@ -145,6 +155,8 @@ public struct AvatarConfig: Codable, Sendable, Equatable {
     appName = try values.decodeIfPresent(String.self, forKey: .appName)
     appPicture = try values.decodeIfPresent(Picture.self, forKey: .appPicture)
     gateLog = try values.decodeIfPresent(GateLogSettings.self, forKey: .gateLog)
+    hosts = ((try? values.decode([HostEntry].self, forKey: .hosts)) ?? [])
+      .compactMap(\.name).filter(isHostName).withoutRepeats
   }
 }
 

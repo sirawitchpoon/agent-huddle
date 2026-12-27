@@ -9,6 +9,9 @@ extension Session {
   var opensInTerminal: Bool { if case .terminalAttach = open { true } else { false } }
   var canOpen: Bool { if case .none = open { false } else { true } }
 
+  /// Two rooms of one project can run on two computers, so one that is not on this Mac says where it is.
+  var titleWithHost: String { host.map { "\(title) · \($0)" } ?? title }
+
   /// Why this session wants the owner, in one or two words.
   func waitingLabel(_ requests: [PendingRequest]) -> String {
     guard let request = requests.first else { return "รอคุณใน Claude" }
@@ -21,6 +24,22 @@ extension Session {
     case .failed: "หยุดเพราะมีข้อผิดพลาด"
     case .done: "เสร็จแล้ว"
     default: "ว่าง"
+    }
+  }
+}
+
+/// The title, and after it the computer when that is not this Mac.
+struct SessionTitle: View {
+  let session: Session
+  var lines = 1
+  var font = Font.system(size: 14, weight: .semibold)
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Text(session.title.showingHiddenInProse).font(font).lineLimit(lines)
+      if let host = session.host {
+        Text(host).font(.system(size: 11)).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
+      }
     }
   }
 }
@@ -66,7 +85,7 @@ struct SessionDetail: View {
           if session.state.needsOwner {
             AlertLabel(session.waitingLabel(requests))
           }
-          Text(session.title.showingHiddenInProse).font(.system(size: 14, weight: .semibold)).lineLimit(2)
+          SessionTitle(session: session, lines: 2)
           if !session.state.needsOwner {
             Text(session.nowDoing ?? session.restingLabel).foregroundStyle(Theme.secondary).lineLimit(2)
           }

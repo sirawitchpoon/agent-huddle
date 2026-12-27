@@ -11,6 +11,10 @@ public struct Paths: Sendable {
   public var desktopSessions: URL
   /// Nil when no `claude` was found.
   public var claude: URL?
+  /// Reaches other computers, for the hosts that are switched on.
+  public var ssh: URL
+  /// The owner's own. Only the names in it are read, to have something to choose from.
+  public var sshConfig: URL
 
   public var avatars: URL { support.appending(path: "avatars") }
   /// Pictures to choose from. The owner may put files here in Finder.
@@ -31,16 +35,21 @@ public struct Paths: Sendable {
     claudeConfig = path("CLAUDE_CONFIG_DIR", home.appending(path: ".claude"))
     desktopSessions = path(
       "HUDDLE_DESKTOP_SESSIONS", home.appending(path: "Library/Application Support/Claude/claude-code-sessions"))
+    ssh = path("HUDDLE_SSH", URL(filePath: "/usr/bin/ssh"))
+    sshConfig = path("HUDDLE_SSH_CONFIG", home.appending(path: ".ssh/config"))
     claude = Paths.findClaude(path: environment["PATH"] ?? "", home: home)
   }
 
-  /// An app opened from Finder gets a PATH without any of the usual install folders.
-  static func findClaude(path: String, home: URL) -> URL? {
-    let usual = [
-      "/opt/homebrew/bin", home.path + "/.local/bin", "/usr/local/bin", home.path + "/.claude/local",
-      home.path + "/.npm-global/bin", home.path + "/.bun/bin", home.path + "/.volta/bin",
+  /// Where programs are that an app opened from Finder, or a command sent over ssh, has no PATH for.
+  static func usualFolders(home: String) -> [String] {
+    [
+      "/opt/homebrew/bin", home + "/.local/bin", "/usr/local/bin", home + "/.claude/local", home + "/.npm-global/bin",
+      home + "/.bun/bin", home + "/.volta/bin",
     ]
-    return (path.split(separator: ":").map(String.init) + usual)
+  }
+
+  static func findClaude(path: String, home: URL) -> URL? {
+    (path.split(separator: ":").map(String.init) + usualFolders(home: home.path))
       .map { URL(filePath: $0).appending(path: "claude") }
       .first { FileManager.default.isExecutableFile(atPath: $0.path) }
   }

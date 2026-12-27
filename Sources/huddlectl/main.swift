@@ -74,10 +74,14 @@ func list() async {
   let sessions = await Broker().list()
   for session in sessions {
     let progress = session.steps.progress.map { "\($0.done)/\($0.total)" } ?? "-"
-    print("\(session.state)\t\(progress)\t\(session.title)\t\(session.projectRoot)\t\(describe(session.open))")
+    let place = session.host.map { "on \($0)" } ?? ""
+    // A name can come from another computer and hold something that a terminal would obey.
+    let (title, folder) = (session.title.showingHiddenInProse, session.projectRoot.showingHiddenInProse)
+    print("\(session.state)\t\(progress)\t\(title)\t\(folder)\t\(describe(session.open))\t\(place)")
   }
   let linked = sessions.count { if case .deepLink = $0.open { true } else { false } }
-  print("\(sessions.count) sessions, \(linked) with a Desktop title and link")
+  let remote = sessions.count { $0.host != nil }
+  print("\(sessions.count) sessions, \(linked) with a Desktop title and link, \(remote) on other computers")
 }
 
 func doctor() async {
@@ -87,6 +91,10 @@ func doctor() async {
   print("claude agents --json    \(report.sessions.map { "\($0) sessions" } ?? "cannot be read")")
   print("Desktop session files   \(report.desktopFiles) files, \(report.desktopMatches) match a listed session")
   print("transcripts             \(report.transcripts) found, \(report.transcriptsWithCalls) with tool calls that can be read")
+  for host in report.hosts {
+    let name = host.name.padding(toLength: max(17, host.name.count), withPad: " ", startingAt: 0)
+    print("host \(name)  \(host.sessions.map { "\($0) sessions" } ?? "cannot be read")")
+  }
   print("broker                  \(report.brokerRunning ? "running" : "not running")")
   let hook = paths.support.appending(path: "bin/huddle-hook").path
   print("gate log                \(report.gateLogReadable.map { $0 ? "readable" : "cannot be read" } ?? "not set")")
@@ -103,6 +111,7 @@ func describe(_ snapshot: Snapshot) -> [String: Any] {
         "id": session.id.raw, "kind": "\(session.kind)", "title": session.title, "projectRoot": session.projectRoot,
         "state": "\(session.state)", "nowDoing": session.nowDoing ?? "", "lastCommand": session.lastCommand ?? "",
         "steps": session.steps.steps.map { "\($0.status) \($0.text)" }, "open": describe(session.open),
+        "host": session.host ?? "",
       ] as [String: Any]
     },
     "requests": snapshot.requests.map { request in

@@ -14,6 +14,8 @@ public actor Broker: HuddleBroker {
     public var closedRetention: TimeInterval = 60
     public var busyPoll: TimeInterval = 10
     public var idlePoll: TimeInterval = 30
+    /// How long the sessions of another computer stay after its last reply. A stale "working" is worse than none.
+    public var hostRetention: TimeInterval = 60
     public init() {}
   }
 
@@ -29,11 +31,25 @@ public actor Broker: HuddleBroker {
     var since: Date { arrivedAt.addingTimeInterval(-0.5) }
   }
 
+  /// Another computer that is switched on, and what it last said.
+  private struct Other {
+    let poller: HostPoller
+    let task: Task<Void, Never>?
+    var contact = RemoteHost.Contact.never
+    var heardAt = Date.distantPast
+    var agents: [AgentEntry] = []
+    var desktop: [SessionID: DesktopEntry] = [:]
+    var transcripts: [SessionID: TranscriptState] = [:]
+  }
+
   private let paths: Paths
   private let options: Options
   private let server: HookSocketServer
   private let poller: AgentsPoller
   private let desktopIndex: DesktopSessionIndex
+  /// An index of its own for the sessions of other computers. One that Desktop does not know makes it read hundreds of
+  /// files once, and a request here must not wait for that.
+  private let otherDesktopIndex: DesktopSessionIndex
   private let tailer: TranscriptTailer
   private let gate: GateLog?
   private var avatars: AvatarStore
@@ -43,6 +59,9 @@ public actor Broker: HuddleBroker {
   private var agents: [AgentEntry] = []
   private var desktop: [SessionID: DesktopEntry] = [:]
   private var transcripts: [SessionID: TranscriptState] = [:]
+  /// By host name. Kept apart from the sessions of this Mac, which are the only ones that a request can be about.
+  private var others: [String: Other] = [:]
+  private var hostNames: [String] = []
   private var usage: PlanUsage?
   private var usageModified: Date?
   private var snapshot = Snapshot.empty
@@ -60,6 +79,7 @@ public actor Broker: HuddleBroker {
     server = HookSocketServer(path: paths.socket.path)
     poller = AgentsPoller(paths: paths)
     desktopIndex = DesktopSessionIndex(folder: paths.desktopSessions)
+    otherDesktopIndex = DesktopSessionIndex(folder: paths.desktopSessions)
     tailer = TranscriptTailer(claudeConfig: paths.claudeConfig)
     avatars = AvatarStore(paths: paths)
     gate = avatars.config.gateLog.map(GateLog.init)
@@ -87,6 +107,7 @@ public actor Broker: HuddleBroker {
         }
       },
     ]
+    watchHosts()
   }
 
   /// Lets go of every open request, so Claude's own prompts stay in charge, and removes the socket.
@@ -95,6 +116,8 @@ public actor Broker: HuddleBroker {
     server.stop()
     tasks.forEach { $0.cancel() }
     tasks = []
+    others.values.forEach { $0.task?.cancel() }
+    others = [:]
     publish()
     listeners.values.forEach { $0.finish() }
     listeners = [:]
@@ -102,6 +125,17 @@ public actor Broker: HuddleBroker {
 
   /// One look at the sessions without opening the socket.
   public func list() async -> [Session] {
+    for name in avatars.config.hosts { others[name] = Other(poller: HostPoller(host: name, ssh: paths.ssh), task: nil) }
+    await withTaskGroup { group in
+      for (name, other) in others {
+        group.addTask {
+          // The first look finds the sessions, the second one reads what they do.
+          if await self.look(at: name, with: other.poller), await other.poller.isBehind {
+            _ = await self.look(at: name, with: other.poller)
+          }
+        }
+      }
+    }
     await poll()
     await readTranscripts()
     publish()
@@ -116,17 +150,24 @@ public actor Broker: HuddleBroker {
     public let brokerRunning: Bool
     /// Nil without a gate log in the settings, false when it cannot be read.
     public let gateLogReadable: Bool?
+    /// The computers that are switched on. A count is nil when one does not answer or has no `claude`.
+    public let hosts: [(name: String, sessions: Int?)]
   }
 
   public func diagnose() async -> Diagnosis {
     let listed = await poller.poll()
     let ids = (listed ?? []).map(\.id)
     let states = await tailer.read(ids)
+    var hosts: [(name: String, sessions: Int?)] = []
+    for name in avatars.config.hosts {
+      hosts.append((name, await HostPoller(host: name, ssh: paths.ssh).look()?.agents.count))
+    }
     return Diagnosis(
       sessions: listed?.count, desktopFiles: await desktopIndex.fileCount(),
       desktopMatches: await desktopIndex.find(Set(ids)).count, transcripts: states.count,
       transcriptsWithCalls: states.values.count { $0.hasToolCalls }, brokerRunning: connectsTo(paths.socket.path),
-      gateLogReadable: gate.map { FileManager.default.isReadableFile(atPath: $0.file.path) })
+      gateLogReadable: gate.map { FileManager.default.isReadableFile(atPath: $0.file.path) },
+      hosts: hosts)
   }
 
   // MARK: HuddleBroker
@@ -154,7 +195,7 @@ public actor Broker: HuddleBroker {
   }
 
   public func setAvatar(_ picture: Picture?, for owner: PictureOwner) async throws {
-    let desktopID = if case .session(let session) = owner { desktop[session]?.localID } else { String?.none }
+    let desktopID = if case .session(let session) = owner { room(of: session)?.localID } else { String?.none }
     try avatars.set(picture, for: owner, desktopID: desktopID)
     publish()
   }
@@ -174,6 +215,12 @@ public actor Broker: HuddleBroker {
     // Also when it fails, because then the owner may have moved the file in Finder.
     defer { publish() }
     try library.remove(picture)
+  }
+
+  public func setHost(_ name: String, on: Bool) async throws {
+    try avatars.setHost(name, on: on)
+    if !tasks.isEmpty { watchHosts() }
+    publish()
   }
 
   // MARK: Requests
@@ -278,6 +325,9 @@ public actor Broker: HuddleBroker {
       nextPoll = now.addingTimeInterval(justAnswered ? settling : busy ? options.busyPoll : options.idlePoll)
     }
     readUsage()
+    readHostNames()
+    // The list can also change with any other save, when the owner has edited the file by hand.
+    if Set(others.keys) != Set(avatars.config.hosts) { watchHosts() }
     library.refresh()
     await readTranscripts()
     for (id, entry) in entries {
@@ -319,6 +369,76 @@ public actor Broker: HuddleBroker {
       if unknown && agent.status == "idle" { apply(.turnEnded, to: id) }
     }
     return true
+  }
+
+  // MARK: Other computers
+
+  /// Brings what is watched in line with the settings. A computer that was switched off is forgotten at once.
+  private func watchHosts() {
+    let wanted = avatars.config.hosts
+    for (name, other) in others where !wanted.contains(name) {
+      other.task?.cancel()
+      others[name] = nil
+    }
+    for name in wanted where others[name] == nil {
+      let poller = HostPoller(host: name, ssh: paths.ssh)
+      others[name] = Other(poller: poller, task: Task { await watch(name, with: poller) })
+    }
+  }
+
+  /// Every computer has a task of its own, so one that sleeps or hangs holds up nothing else.
+  private func watch(_ name: String, with poller: HostPoller) async {
+    var failures = 0
+    var isFirst = true
+    while !Task.isCancelled {
+      failures = await look(at: name, with: poller) ? 0 : failures + 1
+      if failures == 0, isFirst {
+        isFirst = false
+        // The first look finds the sessions, the second one reads what they do. Nobody should wait 10 s for that.
+        if await poller.isBehind {
+          try? await Task.sleep(for: .seconds(min(1, options.busyPoll)))
+          continue
+        }
+      }
+      let busy = others[name]?.agents.contains(where: \.isActive) ?? false
+      let pause = switch failures {
+      case 0: busy ? options.busyPoll : options.idlePoll
+      case 1: options.idlePoll
+      case 2: options.idlePoll * 2
+      default: options.idlePoll * 4
+      }
+      try? await Task.sleep(for: .seconds(pause))
+    }
+  }
+
+  /// False when the computer did not answer. It can be switched off, and on again, while this waits. What was asked for
+  /// before that no longer counts.
+  private func look(at name: String, with poller: HostPoller) async -> Bool {
+    func update(_ change: (inout Other) -> Void) -> Bool {
+      guard var other = others[name], other.poller === poller else { return false }
+      change(&other)
+      others[name] = other
+      publish()
+      return true
+    }
+    guard let found = await poller.look() else {
+      _ = update { if case .unreachable = $0.contact {} else { $0.contact = .unreachable(since: Date()) } }
+      return false
+    }
+    let files = await otherDesktopIndex.find(Set(found.agents.map(\.id)))
+    try? avatars.adopt(files.mapValues(\.localID))
+    return update {
+      ($0.contact, $0.heardAt) = (.ok, Date())
+      ($0.agents, $0.desktop, $0.transcripts) = (found.agents, files, found.transcripts)
+    }
+  }
+
+  private func room(of session: SessionID) -> DesktopEntry? {
+    desktop[session] ?? others.values.lazy.compactMap { $0.desktop[session] }.first
+  }
+
+  private func readHostNames() {
+    hostNames = (try? String(contentsOf: paths.sshConfig, encoding: .utf8)).map(sshHostNames) ?? []
   }
 
   /// A file that is being written reads as nothing, and then the last figures stay.
@@ -370,12 +490,24 @@ public actor Broker: HuddleBroker {
   private func publish() {
     let requests = entries.values.filter(\.placed).map(\.request).sorted { $0.receivedAt < $1.receivedAt }
     let cwds = Dictionary(entries.values.map { ($0.hook.session, $0.hook.cwd) }, uniquingKeysWith: { first, _ in first })
+    let hosts = avatars.config.hosts
+    let heard = hosts.compactMap { others[$0] }.filter { -$0.heardAt.timeIntervalSinceNow < options.hostRetention }
+    // Another computer can name a session of this Mac, and must have no say in how that one is shown.
+    let here = Set(agents.map(\.id) + requests.map(\.session))
+    func add<Value>(_ found: [SessionID: Value], to known: inout [SessionID: Value]) {
+      known.merge(found.filter { !here.contains($0.key) }) { first, _ in first }
+    }
     let sessions = mergeSessions(
-      agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, desktop: desktop, transcripts: transcripts, requests: requests, requestCwds: cwds,
-      picture: avatars.shown)
+      agents: agents.map { answeredAt[$0.id] == nil ? $0 : $0.resumed }, remote: heard.flatMap(\.agents),
+      desktop: heard.reduce(into: desktop) { add($1.desktop, to: &$0) },
+      transcripts: heard.reduce(into: transcripts) { add($1.transcripts, to: &$0) },
+      requests: requests, requestCwds: cwds, picture: avatars.shown)
     var next = Snapshot(
       revision: snapshot.revision, sessions: sessions, requests: requests, look: avatars.look,
-      defaultPicture: avatars.defaultPicture, library: library.pictures, usage: usage?.current(at: Date()))
+      defaultPicture: avatars.defaultPicture, library: library.pictures, usage: usage?.current(at: Date()),
+      hosts: (hostNames + hosts).withoutRepeats.map {
+        RemoteHost(name: $0, isOn: hosts.contains($0), contact: others[$0]?.contact ?? .never)
+      })
     if next == snapshot { return }
     next.revision += 1
     snapshot = next

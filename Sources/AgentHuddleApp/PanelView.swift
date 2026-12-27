@@ -23,6 +23,8 @@ struct PanelView: View {
           HStack(spacing: 7) {
             if let picture = store.snapshot.look.picture {
               AvatarView(avatar: .picture(picture), size: 22, mood: .steady)
+            } else {
+              Image(nsImage: HuddleMark.image(size: 22))
             }
             Text(store.snapshot.look.name).fontWeight(.semibold).lineLimit(1)
           }
@@ -125,7 +127,7 @@ private struct SessionRow: View {
           if session.state.needsOwner {
             AlertLabel(session.waitingLabel(requests))
           }
-          Text(session.title.showingHiddenInProse).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+          SessionTitle(session: session)
           if let now = session.nowDoing { Text(now).foregroundStyle(Theme.secondary).lineLimit(1) }
           if !session.state.needsOwner, let progress = session.steps.progress {
             HStack(spacing: 9) {
@@ -138,7 +140,8 @@ private struct SessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .buttonStyle(PressStyle())
-      if session.state.needsOwner {
+      // One in a terminal of another computer can be neither answered nor opened from here.
+      if session.state.needsOwner, !requests.isEmpty || session.canOpen {
         Button(requests.isEmpty ? "เปิด" : "ตอบ") {
           if requests.isEmpty { store.open(session) } else { store.route = .session(session.id) }
         }
@@ -169,7 +172,7 @@ private struct RestingRow: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 33, maximum: 33), spacing: 7)], alignment: .leading, spacing: 7) {
           ForEach(store.resting) { session in
             Button { store.route = .session(session.id) } label: { AvatarView(avatar: session.avatar, size: 33) }
-              .buttonStyle(LiftStyle()).help(session.title).accessibilityLabel(session.title)
+              .buttonStyle(LiftStyle()).help(session.titleWithHost).accessibilityLabel(session.titleWithHost)
           }
         }
       }

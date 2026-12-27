@@ -179,6 +179,21 @@ extension Sandbox {
     #expect(config.bySession["two"]?.file == "b.png" && config.bySession["two"]?.tile == nil)
   }
 
+  @Test(arguments: [
+    (#"["studio","-v",7,null,{"a":1},"a b","studio","user@attic"]"#, ["studio", "user@attic"]), (#""studio""#, []), ("null", []),
+  ])
+  func aHostThatCannotBeUsedCostsOnlyThatHost(hosts: String, usable: [String]) throws {
+    try #"{"byFolder":{"/p":{"file":"a.png",\#(Self.stored)}},"hosts":\#(hosts)}"#
+      .write(to: sandbox.paths.config, atomically: true, encoding: .utf8)
+    var store = AvatarStore(paths: sandbox.paths)
+    #expect(store.config.hosts == usable && store.config.byFolder.count == 1)
+    try store.setHost("garage", on: true)
+    try store.setHost("garage", on: true)
+    #expect(try sandbox.savedConfig.hosts == usable + ["garage"])
+    try store.setHost("garage", on: false)
+    #expect(try sandbox.savedConfig.hosts == usable && sandbox.savedConfig.byFolder.count == 1)
+  }
+
   /// The owner adds the gate log by hand, also while the app runs.
   @Test func whatWasAddedByHandIsStillThereAfterASave() throws {
     var store = AvatarStore(paths: sandbox.paths)

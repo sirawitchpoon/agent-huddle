@@ -3,6 +3,8 @@ import Foundation
 /// One entry of `claude agents --json`.
 public struct AgentEntry: Sendable, Equatable {
   public let id: SessionID
+  /// The computer that listed it, or nil for this Mac.
+  public let host: String?
   /// Set for background sessions only.
   public let jobID: String?
   public let cwd: String
@@ -17,19 +19,33 @@ public struct AgentEntry: Sendable, Equatable {
   public var resumed: AgentEntry {
     guard status == "waiting" || state == "blocked" else { return self }
     return AgentEntry(
-      id: id, jobID: jobID, cwd: cwd, name: name, status: "busy", state: jobID == nil ? state : "working",
+      id: id, host: host, jobID: jobID, cwd: cwd, name: name, status: "busy", state: jobID == nil ? state : "working",
       waitingFor: nil)
   }
 
+  /// It works or waits for somebody.
+  public var isActive: Bool { HuddleCore.state(of: self).isActive }
+
+  /// Another computer may be broken or worse. The broker goes through all rows for every snapshot, and must not be kept
+  /// from the requests here by that.
+  static let mostRemote = 200
+  private static let longestRemoteText = 1000
+
   /// Nil when the output is not a JSON array, which means the poll failed. An empty list is a real answer.
-  public static func parseList(_ data: Data) -> [AgentEntry]? {
-    guard let rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+  public static func parseList(_ data: Data, host: String? = nil) -> [AgentEntry]? {
+    guard var rows = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+    if host != nil { rows = Array(rows.prefix(mostRemote)) }
     return rows.compactMap { $0 as? JSONObject }.compactMap { row in
-      guard let id = row.string("sessionId") ?? (row["pid"] as? Int).map({ "pid-\($0)" }) else { return nil }
+      // Two computers can have the same process id.
+      let process = (row["pid"] as? Int).map { "pid-\($0)" + (host.map { "@" + $0 } ?? "") }
+      func text(_ key: String) -> String? {
+        row.string(key).map { host == nil ? $0 : String($0.prefix(longestRemoteText)) }
+      }
+      guard let id = text("sessionId") ?? process else { return nil }
       return AgentEntry(
-        id: SessionID(raw: id), jobID: row.string("kind") == "background" ? row.string("id") : nil,
-        cwd: row.string("cwd") ?? "", name: row.string("name"), status: row.string("status"),
-        state: row.string("state"), waitingFor: row.string("waitingFor"))
+        id: SessionID(raw: id), host: host, jobID: text("kind") == "background" ? text("id") : nil,
+        cwd: text("cwd") ?? "", name: text("name"), status: text("status"), state: text("state"),
+        waitingFor: text("waitingFor"))
     }
   }
 }
@@ -59,8 +75,12 @@ public struct DesktopEntry: Sendable, Equatable {
 
 /// Joins the sources into rows, in the order Claude lists them. `requestCwds` gives a session that asks something
 /// a row even when Claude's list is missing it. `picture` gets the Desktop room id too, for a session that has one.
+///
+/// `remote` is what other computers list. A session that is known here as well is one of this Mac, and no request can be
+/// about any of the others.
 public func mergeSessions(
-  agents: [AgentEntry], desktop: [SessionID: DesktopEntry], transcripts: [SessionID: TranscriptState],
+  agents: [AgentEntry], remote: [AgentEntry] = [], desktop: [SessionID: DesktopEntry],
+  transcripts: [SessionID: TranscriptState],
   requests: [PendingRequest], requestCwds: [SessionID: String],
   picture: (_ session: SessionID, _ desktopID: String?, _ projectRoot: String) -> (avatar: AvatarRef, owner: PictureOwner?)
 ) -> [Session] {
@@ -73,10 +93,7 @@ public func mergeSessions(
     let transcript = transcripts[id] ?? TranscriptState()
     let root = projectRoot(of: file?.originCwd ?? cwd)
     let state = openCounts[id].map { .needsAnswer($0) } ?? agent.map(state(of:)) ?? .gone
-    let active = switch state {
-    case .working, .needsAnswer, .waiting: true
-    case .idle, .done, .failed, .gone: false
-    }
+    let active = state.isActive
     let steps = active ? transcript.steps : transcript.steps.finishedWhenIdle
     let current = steps.steps.first { $0.status == .inProgress }?.text ?? transcript.lastAction
 
@@ -87,7 +104,8 @@ public func mergeSessions(
       open = file.link.map { .deepLink($0) } ?? .none
     } else if let job = agent?.jobID {
       kind = .background(jobID: job)
-      open = .terminalAttach(jobID: job)
+      // A job of another computer cannot be attached to from here.
+      open = agent?.host == nil ? .terminalAttach(jobID: job) : .none
     } else {
       kind = .terminal
       open = .none
@@ -98,14 +116,17 @@ public func mergeSessions(
     return Session(
       id: id, kind: kind, title: title, cwd: cwd, projectRoot: root, state: state,
       nowDoing: active ? current : nil, lastCommand: transcript.lastCommand, steps: steps,
-      avatar: shown.avatar, pictureOwner: shown.owner, open: open)
+      avatar: shown.avatar, pictureOwner: shown.owner, open: open, host: agent?.host)
   }
 
-  let listed = agents.compactMap { row($0.id, cwd: $0.cwd, name: $0.name, agent: $0) }
+  func rows(_ agents: [AgentEntry]) -> [Session] {
+    agents.compactMap { row($0.id, cwd: $0.cwd, name: $0.name, agent: $0) }
+  }
+  let listed = rows(agents)
   let unlisted = requests.filter { !$0.phase.isClosed }.compactMap { request in
     row(request.session, cwd: requestCwds[request.session] ?? "", name: nil, agent: nil)
   }
-  return listed + unlisted
+  return listed + unlisted + rows(remote)
 }
 
 private func state(of agent: AgentEntry) -> SessionState {

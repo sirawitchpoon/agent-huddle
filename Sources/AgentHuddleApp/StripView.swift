@@ -88,7 +88,7 @@ struct StripView: View {
       .frame(width: rest, height: Self.height - 18, alignment: .topLeading)
       .overlay(alignment: .topLeading) {
         if let hovered {
-          NameTag(text: hovered.0.title).frame(width: 260)
+          NameTag(session: hovered.0).frame(width: 260)
             // Over an open card it moves up onto the picture, to leave the heading of the request free.
             .offset(x: hovered.1.x - 130, y: Self.picture * hovered.1.scale + (store.stripCardOpen ? -10 : 14))
         }
@@ -131,7 +131,7 @@ struct StripView: View {
       .frame(width: Self.picture * scale, height: Self.picture * scale + 8, alignment: .top)
       .contentShape(Rectangle())
     }
-    .buttonStyle(PressStyle()).accessibilityLabel(session.title)
+    .buttonStyle(PressStyle()).accessibilityLabel(session.titleWithHost)
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
@@ -163,9 +163,9 @@ private struct Marker: View {
 }
 
 private struct NameTag: View {
-  let text: String
+  let session: Session
   var body: some View {
-    Text(text.showingHiddenInProse).font(.system(size: 12, weight: .medium)).lineLimit(1)
+    SessionTitle(session: session, font: .system(size: 12, weight: .medium))
       .padding(.horizontal, 10).padding(.vertical, 5)
       .foregroundStyle(Theme.text)
       .background(Theme.background.opacity(0.92), in: Capsule())

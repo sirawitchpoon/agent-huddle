@@ -11,10 +11,13 @@ public struct Snapshot: Sendable, Equatable {
   /// By name, in the order Finder has.
   public var library: [LibraryPicture]
   public var usage: PlanUsage?
+  /// The other computers that can be switched on, and those that are.
+  public var hosts: [RemoteHost]
 
   public init(
     revision: UInt64 = 0, sessions: [Session] = [], requests: [PendingRequest] = [], look: AppLook = AppLook(),
-    defaultPicture: Picture? = nil, library: [LibraryPicture] = [], usage: PlanUsage? = nil
+    defaultPicture: Picture? = nil, library: [LibraryPicture] = [], usage: PlanUsage? = nil,
+    hosts: [RemoteHost] = []
   ) {
     self.revision = revision
     self.sessions = sessions
@@ -23,6 +26,7 @@ public struct Snapshot: Sendable, Equatable {
     self.defaultPicture = defaultPicture
     self.library = library
     self.usage = usage
+    self.hosts = hosts
   }
 
   public static let empty = Snapshot()
@@ -63,4 +67,6 @@ public protocol HuddleBroker: Sendable {
   func addToLibrary(_ image: URL) async throws -> URL
   /// Moves it to the Trash. Sessions that show it keep their picture.
   func removeFromLibrary(_ picture: URL) async throws
+  /// Shows the sessions of another computer as well, or no longer.
+  func setHost(_ name: String, on: Bool) async throws
 }

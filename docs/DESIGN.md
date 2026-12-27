@@ -1,6 +1,6 @@
 # Agent Huddle: how it works
 
-A floating macOS window that lists every Claude Code session on this Mac and answers their prompts. One `PermissionRequest` hook goes through a small program to a unix socket. The app holds the other end. Everything else is read-only.
+A floating macOS window that lists every Claude Code session on this Mac and answers their prompts. One `PermissionRequest` hook goes through a small program to a unix socket. The app holds the other end. Everything else is read-only, and so is what it shows of other computers.
 
 ```
 Claude Code ──PermissionRequest──▶ huddle-hook ──unix socket──▶ Broker ──▶ window
@@ -59,6 +59,7 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 - **Glass.** The surfaces are Liquid Glass, and older systems get a material. What has to be read before a click lies on a solid surface: the command, the folder, the warning and the buttons. The window has a clear edge of `Glass.bleed` for the shadow, and `WindowController.frame` makes up for it.
 - **The strip is a Dock.** `DockMath` lets the pictures grow near the pointer and keeps the spot under the pointer in place. The bar grows into room that is already set aside, so nothing below it moves and no button locks. `PointerReader` follows the pointer, because the window is neither key nor in the active app. With Reduce Motion the pictures keep their size. Idle sessions that do not fit the display are counted as +N; waiting and working ones are always shown.
 - Idle sessions can be hidden. A session that starts to work or to wait comes back by itself.
+- The mark is four cards that lean together. `Resources/AppIcon.icon` is the one for the Finder, and `HuddleMark` draws it inside the app and in the menu bar.
 - The app takes a name and a picture (`AppLook`). Both show at once, the picture also in the Finder. `scripts/install-app.sh` gives the bundle the same name. The hook path does not contain the name.
 - Quit, SIGTERM and a failed start stop the broker first and then call `terminate`. Calling `terminate` straight from the main queue hangs, because it waits for work on that queue.
 
@@ -71,6 +72,14 @@ Measured with the real `claude` 2.1.355 and a fake API (`Tests/E2E`):
 - **A tile looks like glass and is drawn.** Tinted system glass turns grey in a window that is not key, which ours never is. The clear kind takes on the wallpaper, and then a session would not keep its colour. `TilePane` draws the same pane on every macOS, in the menu bar and in the Finder.
 - **Centred for the eye.** Artwork is placed by its centre of gravity and not only by its bounds, or a mark with a tail such as a J would sit too high.
 - **Saving `config.json`.** Every save starts from the file as it is on disk, so what was added by hand stays. A colour that cannot be read costs that colour and nothing else. A file that cannot be read at all is kept as `config-unreadable-<time>.json` before a new one is written.
+
+## Other computers
+
+- **Off until the owner switches one on.** The settings page offers the names that `~/.ssh/config` lists one by one, and `hosts` in `config.json` keeps the ones that are on. A name may hold only letters, digits and `._@-`, and no dash in front.
+- **One command over the owner's ssh, and it only reads.** `HostPoller` asks for what was added to the transcripts of the sessions that worked or waited at the last look, and for `claude agents --json --all`. It is one connection for both, because some servers turn away whoever opens six within half a minute. Only session ids and offsets are put into the command, and both are checked. Nothing that comes back is run, and no transcript is written to disk. The first look goes back 512 KB, one look brings at most 2 MB, and a computer can add at most 200 sessions.
+- **Nothing waits for another computer.** Each has a task of its own: every 10 s while something works or waits there, every 30 s otherwise, and up to every 2 minutes while it does not answer. An `ssh` is killed after 10 s, and at once when the app quits. `ControlMaster=no` keeps it from leaving a shared connection behind that would hold our pipe.
+- **A stale "working" is worse than none.** The sessions go 60 s after the last reply.
+- **Showing only.** A request comes over the socket of this Mac, so everything that decides about one looks at the sessions of this Mac alone. A session that is listed here and there shows once, as the one here. Claude Desktop keeps its files for sessions over ssh on this Mac too, so they have their title and their link.
 
 ## Reasons from your own gate hook
 
@@ -95,10 +104,11 @@ Each row is a JSON object with `ts`, `session_id`, `agent_id`, `command` and `re
 - Transcripts and Claude Desktop's session files are not documented formats. The code that reads them is kept small, and a change there costs steps, titles or links, not the list or the answers. `huddlectl doctor` tells which source can be read.
 - A process of the same user could take the socket path while the app is closed. Such a process could also edit `settings.json`.
 - The 600 ms also pass while nobody can see the window, for example behind a locked screen. The command is still on screen when the owner comes back.
+- Sessions of other computers are only shown. A plan made more than 512 KB before the first look at one appears when Claude next writes the whole plan. Names in files that `~/.ssh/config` includes are not offered, but can be added to `hosts` by hand while the app is closed.
 
 ## Tests
 
-- `swift test`: the state machine, the parsers, the broker with the real `huddle-hook`, and real mouse events on the real window.
+- `swift test`: the state machine, the parsers, the broker with the real `huddle-hook`, other computers behind a fake `ssh`, and real mouse events on the real window.
   Its windows are nearly clear and lie behind all others, and so do those of `--render`, which also go to the last display. Somebody is working on this Mac meanwhile.
 - `node Tests/E2E/run.mjs`: the real `claude`, in its own `CLAUDE_CONFIG_DIR`, against a fake API. No login, no model, and no session of yours is touched.
 - `node --test scripts/*.test.mjs`: the two installers, on stand-in files in temporary folders.

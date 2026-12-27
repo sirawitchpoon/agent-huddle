@@ -282,6 +282,48 @@ struct ClickTests {
     #expect(screen.store.snapshot.look.name == "ห้องพักนกฮูก" && screen.store.route == .home)
   }
 
+  /// It saves at once. The button of the page belongs to the name and the pictures.
+  @Test(arguments: [HuddleStore.Mode.panel, .strip]) func aComputerIsSwitchedOnAndOff(mode: HuddleStore.Mode) async throws {
+    let screen = Screen(requests: [], mode: mode)
+    for name in ["studio", "attic"] { await screen.broker.addHost(name) }
+    screen.store.route = .look
+    await screen.settle(0.4)
+    try screen.click("attic", role: .checkBox)
+    await screen.settle(0.4)
+    #expect(await screen.broker.hosts.map(\.isOn) == [false, true])
+    try screen.click("attic", role: .checkBox)
+    await screen.settle(0.4)
+    #expect(await screen.broker.hosts.map(\.isOn) == [false, false])
+    #expect(screen.store.route == .look)
+  }
+
+  @Test func aLongListOfComputersIsFoldedAway() async throws {
+    let screen = Screen(requests: [])
+    for number in 1...9 { await screen.broker.addHost("box\(number)") }
+    await screen.broker.setHost("box8", on: true)
+    screen.store.route = .look
+    await screen.settle(0.4)
+    _ = try screen.centre(of: "box8", role: .checkBox)
+    #expect(throws: Screen.NotFound.self) { try screen.centre(of: "box2", role: .checkBox) }
+    try screen.click("เลือกเครื่องอื่นอีก")
+    await screen.settle(0.3)
+    _ = try screen.centre(of: "box2", role: .checkBox)
+  }
+
+  @Test(arguments: [HuddleStore.Mode.panel, .strip])
+  func twoRoomsOfOneNameAreToldApartByTheComputer(mode: HuddleStore.Mode) async throws {
+    let screen = Screen(requests: [], mode: mode)
+    await screen.settle(0.2)
+    screen.store.apply(Snapshot(revision: 9, sessions: [nil, "studio"].map { host in
+      Session(
+        id: SessionID(raw: host ?? "here"), kind: .terminal, title: "Shop", cwd: "/", projectRoot: "/", state: .idle,
+        avatar: .initials("SH"), host: host)
+    }))
+    await screen.settle(0.3)
+    try screen.click("Shop · studio")
+    #expect(screen.store.route == .session(SessionID(raw: "studio")))
+  }
+
   @Test func aNameIsNotLostWhenThePictureCannotBeUsed() async throws {
     let screen = Screen(requests: [], mode: .strip)
     await screen.broker.refusePictures()
@@ -349,6 +391,21 @@ struct ClickTests {
     let places = try (0..<left).map { try screen.centre(of: "Work \($0)").x }
     for index in 1..<left {
       #expect(abs((places[index] - places[index - 1]) - (math.slots[index].x - math.slots[index - 1].x)) < 1.5)
+    }
+  }
+
+  /// It waits in a terminal of another computer. A button that can do nothing is worse than none.
+  @Test(arguments: [false, true]) func onlyAWaitingSessionThatOpensHasAButtonForIt(opens: Bool) async throws {
+    let screen = Screen(requests: [])
+    await screen.settle(0.3)
+    var next = screen.store.snapshot
+    next.sessions = [Session(
+      id: SessionID(raw: "r1"), kind: .terminal, title: "Shop", cwd: "/", projectRoot: "/", state: .waiting("permission prompt"),
+      avatar: .initials("SH"), open: opens ? .deepLink(URL(string: "about:blank")!) : .none, host: "studio")]
+    screen.store.apply(next)
+    await screen.settle(0.3)
+    if opens { _ = try screen.centre(of: "เปิด") } else {
+      #expect(throws: Screen.NotFound.self) { try screen.centre(of: "เปิด") }
     }
   }
 
@@ -494,6 +551,16 @@ actor RecordingBroker: HuddleBroker {
     library.append(image)
     return image
   }
+  private(set) var hosts: [RemoteHost] = []
+  func addHost(_ name: String) {
+    hosts.append(RemoteHost(name: name, isOn: false))
+    publish()
+  }
+  func setHost(_ name: String, on: Bool) {
+    guard let index = hosts.firstIndex(where: { $0.name == name }) else { return }
+    hosts[index] = RemoteHost(name: name, isOn: on, contact: on ? .unreachable(since: Date()) : .never)
+    publish()
+  }
   private(set) var removed: [URL] = []
   func removeFromLibrary(_ picture: URL) { removed.append(picture) }
   private var refuses = false
@@ -513,7 +580,7 @@ actor RecordingBroker: HuddleBroker {
         state: .needsAnswer(1), nowDoing: nil, lastCommand: nil, steps: StepList(steps: []), avatar: .initials("XX"),
         open: canOpen ? .deepLink(URL(string: "about:blank")!) : .none)
     }
-    listener?.yield(Snapshot(revision: revision, sessions: sessions, requests: requests, look: look))
+    listener?.yield(Snapshot(revision: revision, sessions: sessions, requests: requests, look: look, hosts: hosts))
   }
 }
 

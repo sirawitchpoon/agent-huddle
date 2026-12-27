@@ -9,6 +9,8 @@ public enum AvatarError: Error, Equatable {
   case notInLibrary
 }
 
+public struct UnusableHostName: Error {}
+
 /// Keeps imported pictures as `avatars/<sha256>.<ext>`, so moving the original does not break a row.
 struct AvatarStore {
   private(set) var config: AvatarConfig
@@ -62,6 +64,14 @@ struct AvatarStore {
       try change { $0.byFolder[key] = picture }
     case .everyProject:
       try change { $0.defaultPicture = picture }
+    }
+  }
+
+  mutating func setHost(_ name: String, on: Bool) throws {
+    guard isHostName(name) else { throw UnusableHostName() }
+    try change {
+      $0.hosts.removeAll { $0 == name }
+      if on { $0.hosts.append(name) }
     }
   }
 

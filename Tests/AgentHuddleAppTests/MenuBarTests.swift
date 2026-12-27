@@ -77,6 +77,7 @@ struct MenuBarTests {
     let left: Display, right: Display
     let store = HuddleStore(broker: RecordingBroker([.bash("one", "make build")]))
     var connected: [Display]
+    var isDragging = false
     private(set) var controller: WindowController!
     private var following: Task<Void, Never>?
 
@@ -89,7 +90,7 @@ struct MenuBarTests {
       Self.forget()
       store.displayLock = nil
       store.mode = mode
-      controller = WindowController(store: store, displays: { [unowned self] in connected }) { nil }
+      controller = WindowController(store: store, displays: { [unowned self] in connected }, isDragging: { [unowned self] in isDragging }) { nil }
       controller.window.keepOutOfTheWay()
       store.onChange = { [weak self] in self?.controller.refresh() }
       following = Task { [store] in await store.follow() }
@@ -133,6 +134,43 @@ struct MenuBarTests {
     halves.lock(nil)
     try await halves.move(x: halves.left.frame.midX - halves.middle.x)
     #expect(halves.left.frame.contains(halves.middle))
+  }
+
+  /// Its top right corner is still on its display, and nearly all the rest of it is not.
+  @Test func aLockedWindowThatHangsOverTheEdgeComesBackToo() async throws {
+    let halves = try await Halves(mode: .panel)
+    halves.lock(halves.right)
+    let edge = halves.right.frame.minX
+    try await halves.move(x: edge + 40 - (halves.controller.window.frame.maxX - Glass.bleed))
+    #expect(halves.controller.window.frame.minX + Glass.bleed >= edge)
+  }
+
+  /// A session has something new while the owner is still dragging.
+  @Test func newsDoesNotPullTheWindowOutOfADrag() async throws {
+    let halves = try await Halves()
+    halves.lock(halves.right)
+    halves.isDragging = true
+    try await halves.move(x: -halves.left.frame.width)
+    let dragged = halves.middle
+    halves.store.onChange?()
+    #expect(halves.middle == dragged && halves.left.frame.contains(dragged))
+    halves.isDragging = false
+    try await Task.sleep(for: .seconds(0.3))
+    #expect(halves.right.frame.contains(halves.middle))
+  }
+
+  /// macOS moves the window when its display goes, and may do so before it tells about the displays.
+  @Test func aMoveByMacOSDoesNotReplaceThePlaceOnTheDisplayThatLeft() async throws {
+    let halves = try await Halves()
+    halves.lock(halves.right)
+    try await halves.move(x: 0, y: -60)
+    let place = halves.middle
+    halves.connected = [halves.left]
+    try await halves.move(x: 30, y: -90)
+    halves.controller.refresh()
+    halves.connected = [halves.left, halves.right]
+    halves.controller.refresh()
+    #expect(abs(halves.middle.x - place.x) <= 1 && abs(halves.middle.y - place.y) <= 1)
   }
 
   @Test func aLockedWindowRemembersItsPlaceOnEachDisplay() async throws {
@@ -232,6 +270,31 @@ struct MenuBarTests {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ah-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     return folder
+  }
+
+  /// Four cards with a gap between them, in one colour that macOS can turn into white or red.
+  @Test func theMarkInTheMenuBarIsFourCards() throws {
+    let glyph = HuddleMark.glyph(size: 18)
+    #expect(glyph.isTemplate && glyph.size == CGSize(width: 18, height: 18))
+    let pixels = try #require(NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: 90, pixelsHigh: 90, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+      isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: pixels)
+    glyph.draw(in: CGRect(x: 0, y: 0, width: 90, height: 90))
+    NSGraphicsContext.restoreGraphicsState()
+    // Counts the areas that hang together.
+    var left = Set((0..<8100).filter { (pixels.colorAt(x: $0 % 90, y: $0 / 90)?.alphaComponent ?? 0) > 0.5 })
+    var sizes: [Int] = []
+    while let start = left.popFirst() {
+      var (open, size) = ([start], 0)
+      while let at = open.popLast() {
+        size += 1
+        for next in [at - 1, at + 1, at - 90, at + 90] where left.remove(next) != nil { open.append(next) }
+      }
+      sizes.append(size)
+    }
+    #expect(sizes.count == 4 && sizes.allSatisfy { $0 > 900 }, "\(sizes)")
   }
 
   @Test func theIconShowsTheChosenPartOfThePicture() throws {

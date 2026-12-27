@@ -1,11 +1,11 @@
 # Agent Huddle
 
-A small macOS app that shows every Claude Code session on your Mac in one floating window, and lets you Allow, Deny and answer questions from there. It works with sessions in Claude Desktop, in a terminal and with `claude --bg`. Everything stays on your Mac. The rest of this page is in Thai; [docs/DESIGN.md](docs/DESIGN.md) explains how it works in English.
+A small macOS app that shows every Claude Code session on your Mac in one floating window, and lets you Allow, Deny and answer questions from there. It works with sessions in Claude Desktop, in a terminal and with `claude --bg`. It can also show the sessions of another computer of yours, read over your own ssh, when you turn that on. Only sessions on this Mac are answered. The rest of this page is in Thai; [docs/DESIGN.md](docs/DESIGN.md) explains how it works in English.
 
 <p align="center"><img src="docs/images/strip.png" width="720" alt="The strip: pictures of the sessions grow under the pointer, like the Dock"></p>
 <p align="center"><img src="docs/images/panel.png" width="300" alt="The panel: a permission request on top, the working sessions below, plan usage at the foot"></p>
 
-หน้าต่างลอยบน Mac สำหรับดูและตอบทุก session ของ Claude Code ในที่เดียว ทั้งใน Claude Desktop ใน terminal และที่รันด้วย `claude --bg` ทำงานในเครื่องอย่างเดียว
+หน้าต่างลอยบน Mac สำหรับดูและตอบทุก session ของ Claude Code ในที่เดียว ทั้งใน Claude Desktop ใน terminal และที่รันด้วย `claude --bg` ถ้าเปิดไว้ จะอ่านห้องจากเครื่องอื่นของคุณผ่าน ssh ของคุณเองด้วย แต่ตอบได้เฉพาะห้องในเครื่องนี้
 
 - เห็นทุกห้องพร้อมงานที่ทำและความคืบหน้า
 - กด Allow / Deny และตอบคำถามได้ โดยเห็นคำสั่งเต็มและโฟลเดอร์ที่จะรันก่อนกด
@@ -53,6 +53,7 @@ claude plugin uninstall agent-huddle-usage   # ถ้าเคยติดตั
 - **รูปห้องและโปรเจกต์:** คลิกที่รูปของห้องนั้น แล้วเลือกจากคลังหรือลากไฟล์มาวาง ใช้ PNG, JPEG, HEIC หรือ GIF เลือกได้ว่าจะใช้เฉพาะห้องนี้ รวมห้องอื่นในโปรเจกต์ที่ยังไม่มีรูป หรือทุกโปรเจกต์ที่ยังไม่มีรูป
 - **สีพื้นหลัง:** ขึ้นให้เลือกเมื่อรูปมีพื้นใส โลโก้สีเดียวจะเปลี่ยนเป็นขาวหรือดำให้เองตามสีพื้น
 - **คลังรูป:** คือโฟลเดอร์ `~/Library/Application Support/AgentHuddle/library` วางไฟล์เพิ่มใน Finder ได้เลย คลิกขวาที่รูปในแอปเพื่อลบออกจากคลัง (ย้ายไปถังขยะ) ห้องที่ใช้รูปนั้นอยู่ไม่เปลี่ยน
+- **ห้องจากเครื่องอื่น:** เปิดสวิตช์ของเครื่องนั้นท้ายหน้าตั้งค่า รายชื่อมาจาก `~/.ssh/config` และต้อง ssh เข้าได้โดยไม่ถามรหัส ดูได้อย่างเดียว ถ้ามีห้องรอคุณ ให้ตอบใน Claude
 - **ตั้งค่า:** คลิกที่ชื่อบนแผง หรือคลิกขวาที่ไอคอน ตั้งชื่อและรูปแอป กับรูปเริ่มต้นของห้องที่ยังไม่มีรูป ชื่อไฟล์ใน Finder เปลี่ยนตอนรัน `scripts/install-app.sh` ครั้งถัดไป
 - สีแดงแปลว่ามีห้องรอคุณ
 
